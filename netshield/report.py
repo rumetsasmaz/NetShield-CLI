@@ -139,14 +139,14 @@ def _tls_items(info, domain):
     return items
 
 
-def assess(domain, checks=CHECKS, timeout=10.0, dns_server=None):
+def assess(domain, checks=CHECKS, timeout=10.0, dns_server=None, headers=None):
     """Run the passive checks and collect report items. Never raises for a single check."""
     domain = domain.strip().lower().split("://")[-1].split("/")[0].rstrip(".")
     result = Assessment(target=domain, started=datetime.now(timezone.utc).isoformat(timespec="seconds"))
 
     if "disclosure" in checks:
         try:
-            found = disclosure.find_security_txt(domain, timeout=timeout)
+            found = disclosure.find_security_txt(domain, timeout=timeout, headers=headers)
             if found:
                 result.contact.append(f"security.txt: {found.url}")
                 result.contact += [f"Contact: {c}" for c in found.get("contact")]
@@ -166,7 +166,7 @@ def assess(domain, checks=CHECKS, timeout=10.0, dns_server=None):
 
     if "headers" in checks:
         try:
-            report = webaudit.audit_url(domain, timeout=timeout)
+            report = webaudit.audit_url(domain, timeout=timeout, headers=headers)
             result.grades["headers"] = f"{report.grade} ({report.score}/100)"
             result.items += _items_from_findings(report.findings, "headers", domain)
         except webaudit.FetchError as error:

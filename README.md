@@ -15,6 +15,8 @@ A modular, Python-based cybersecurity command-line toolkit for learning, experim
 | **HTTP Security Headers** | Grades a site A+ to F (securityheaders.com style): HTTPS redirect, HSTS, CSP (unsafe-inline/eval, wildcards, nonces), clickjacking, nosniff, Referrer-Policy, Permissions-Policy, cookie flags, version leaks. Every finding comes with a fix hint. One normal GET request, follows up to 5 redirects. |
 | **Host Discovery** | TCP ping of a network: IPv4 up to `/24`, IPv6 up to `/120` (a `/64` cannot be swept address by address). |
 | **Subdomain Discovery** | Passive: subdomains from public Certificate Transparency logs (crt.sh + CertSpotter, merged; one failing source is tolerated). Optional DNS check marks live names and **dangling CNAMEs** (possible subdomain-takeover leads). Nothing is sent to the target. |
+| **HTTP Probe** | Which hosts serve a website: status, page title, server, redirect target, technology (Server/X-Powered-By versions, cookies, CMS markers). One GET per URL, redirects recorded but never followed, rate limited, invalid certificates flagged. |
+| **Scope file** | A bug bounty programme's scope in a text file (`in:`/`out:` rules with `*.` wildcards, IP ranges, required header, request rate). Every CLI command that contacts a target accepts `--scope` and refuses anything out of scope; when the file has IP rules, names are resolved and every address is checked, so an excluded IP cannot be reached through a hostname. The header is sent by `probe`, `headers`, `report` and `disclosure`; the rate is a ceiling for `probe` and `scan`. In the menu, only HTTP Probe asks for a scope file. |
 | **Packet Sniffer** | Wireshark-style live capture and decoding of IPv4 TCP/UDP/ICMP (DNS queries/answers included). tcpdump-like filters (`tcp and (port 80 or port 443) and not host 10.0.0.1`), duplicate-packet removal, `.pcap` export. Needs Administrator/root. |
 | **DNS Lookup** | A, AAAA, CNAME, MX, NS, TXT, SOA, CAA via the system resolver (or `--server`), UDP with TCP fallback; warns if your resolver invents answers for non-existent names (NXDOMAIN hijacking). |
 | **Email Security** | Spoofing protection grade: SPF (qualifier, 10-lookup limit, duplicates), DMARC (policy, pct, sp), DKIM at common selectors (incl. revoked keys), null MX, CAA. |
@@ -51,6 +53,9 @@ python main.py mail example.com                         # SPF / DMARC / DKIM gra
 python main.py whois metu.edu.tr                        # RDAP, or WHOIS where there is no RDAP
 python main.py subdomains example.com --resolve --live  # CT logs + DNS, only names that exist
 python main.py subdomains example.com --format txt     # one name per line, for other tools
+python main.py scope init program.scope                # template scope file
+python main.py scope check program.scope app.example.com
+python main.py probe -l hosts.txt --scope program.scope   # live web hosts, title, technology
 python main.py scan ::1 -p 22,80                       # IPv6 (or: scan example.com -6)
 python main.py disclosure github.com                    # where to report vulnerabilities
 python main.py report example.com -o example.com-report.md   # passive assessment, Markdown
@@ -102,6 +107,8 @@ Adding a tool = write a `BaseModule` subclass in `netshield/modules/` and list i
 * UDP: silence is reported as `open|filtered`, never as open. Unknown UDP ports get a single zero byte as probe, so only services that answer it are detected.
 * TLS certificate details come from Python's private `ssl._ssl._test_decode_cert`; if a future Python removes it, protocol/cipher/fingerprint/trust are still reported.
 * IPv6 is decoded from pcap files and on Linux live capture. **Live IPv6 capture on Windows is not supported.** On Windows the sniffer sees IPv4 only, on one interface, and needs an elevated terminal.
+* Scope rules are per host: a rule that limits a path (`https://acme.com/app/*`) is rejected rather than silently widened to the whole host. A name is resolved again when it is contacted; DNS that changes between the check and the request (round-robin) is not re-checked.
+* The scope file is only as good as what you copy into it: re-read the programme page, which may forbid things a scope file cannot express (e.g. no automated tools, test accounts only). `headers` and `report` follow redirects after the scope check of the first host; `probe` never follows redirects.
 * Subdomain discovery sends the searched domain to crt.sh and SSLMate CertSpotter. CT logs only show names that ever had a public certificate; internal names and names under a wildcard certificate stay hidden. crt.sh is often slow (30-60 s). "Dangling CNAME" is a lead, not proof: verify by hand and never claim the resource yourself.
 * IPv6 scanning was tested on the loopback (`::1`) and on the machine's own link-local address, not against a global IPv6 host (the development machine has no IPv6 internet connectivity). Link-local targets need their interface: `scan fe80::1%15`, `discover fe80::/120%15` (the number after `%` is the interface index).
 * DMARC is inherited from parent domains (walking up to two labels, without a public-suffix list). WHOIS text formats differ per registry, so the WHOIS fallback is best-effort; RDAP results are structured.
@@ -123,8 +130,29 @@ Adding a tool = write a `BaseModule` subclass in `netshield/modules/` and list i
 - [x] HTTP security header audit
 - [x] DNS lookup, email security (SPF/DMARC/DKIM), WHOIS/RDAP, security.txt finder, `.pcapng` reading, coloured CLI output
 - [x] Passive subdomain discovery (CT logs), IPv6 scanning and discovery
+- [x] Bug bounty recon: scope files enforced by every target command, HTTP probe with technology fingerprinting
 - [ ] Live IPv6 capture on Windows (needs Npcap), HTTP request/response view
 - [ ] Logging, recursive SPF lookup counting, public-suffix list for DMARC organisational domains
+
+## 🎯 Bug bounty workflow
+
+```bash
+# Work inside recon/ : *.scope files and recon/ are git-ignored, so programme data stays private
+mkdir recon
+
+# 1. Copy the programme's scope into a file (in/out rules, required header, rate)
+python main.py scope init recon/acme.scope
+
+# 2. Recon: passive subdomains -> which ones serve a website (out-of-scope names never contacted)
+python main.py subdomains acme.com --scope recon/acme.scope --format txt -o recon/hosts.txt
+python main.py probe -l recon/hosts.txt --scope recon/acme.scope --format txt -o recon/live.txt
+
+# 3. Test the interesting hosts BY HAND (Burp Suite), within the programme rules
+# 4. Passive checks + write-up
+python main.py report app.acme.com --scope recon/acme.scope -o recon/app.acme.com-report.md
+```
+
+NetShield does the recon and bookkeeping. It does **not** send attack payloads (no fuzzing, no injection tests, no brute force): finding and confirming a vulnerability is manual work in a tool such as Burp Suite, inside the programme's rules.
 
 ## 🐞 Reporting vulnerabilities to organisations
 

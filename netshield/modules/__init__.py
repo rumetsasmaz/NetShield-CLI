@@ -2,7 +2,7 @@
 
 from netshield.modules.analyzer import PcapAnalyzerModule
 from netshield.modules.dnstools import (DisclosureModule, DnsLookupModule, MailSecurityModule,
-                                        SubdomainModule, WhoisModule)
+                                        ProbeModule, SubdomainModule, WhoisModule)
 from netshield.modules.hashing import HashCrackerModule, HashModule
 from netshield.modules.headers import HttpHeadersModule
 from netshield.modules.password import PasswordCheckerModule, PasswordGeneratorModule
@@ -21,6 +21,7 @@ ALL_MODULES = [
     MailSecurityModule(),
     WhoisModule(),
     SubdomainModule(),
+    ProbeModule(),
     DisclosureModule(),
     ReportModule(),
     PacketSnifferModule(),

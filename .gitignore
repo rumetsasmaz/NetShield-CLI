@@ -227,3 +227,7 @@ test.py
 *-report.md
 *-report.json
 reports/
+
+# Bug bounty programme files and recon output: personal, never publish
+*.scope
+recon/

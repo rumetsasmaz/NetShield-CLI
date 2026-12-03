@@ -101,3 +101,38 @@ class SubdomainModule(BaseModule):
             return
         for role, text in subdomains.report_lines(result):
             say(role, text)
+
+
+class ProbeModule(BaseModule):
+    name = "HTTP Probe (recon)"
+    description = "Which hosts serve a website: status, title, technology. Use with a scope file"
+
+    def run(self):
+        from netshield import probe, scope as scope_module
+        scope_path = ask("Scope file (Enter for none):")
+        program = None
+        if scope_path:
+            try:
+                program = scope_module.load_scope(scope_path)
+            except scope_module.ScopeError as error:
+                say("error", f"[-] {error}")
+                return
+        raw = ask("Hosts or URLs, comma separated (or @file.txt):")
+        if raw.startswith("@"):
+            try:
+                with open(raw[1:], encoding="utf-8") as file:
+                    targets = file.read().splitlines()
+            except OSError as error:
+                say("error", f"[-] {error}")
+                return
+        else:
+            targets = [t.strip() for t in raw.split(",") if t.strip()]
+        if not targets:
+            say("error", "[-] No targets.")
+            return
+        if program is None and ask("No scope file: are all targets authorised? [y/N]:").lower() not in ("y", "yes"):
+            say("error", "[-] Cancelled.")
+            return
+        results, skipped = probe.probe_many(targets, scope=program)
+        for role, text in probe.report_lines(results, skipped):
+            say(role, text)
