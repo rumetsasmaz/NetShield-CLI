@@ -10,10 +10,11 @@ A modular, Python-based cybersecurity command-line toolkit for learning, experim
 
 | Tool | What it does |
 |---|---|
-| **Port & Service Scanner** | Threaded **TCP and UDP** scan. TCP: `open` / `closed` / `filtered`, banners (passive first, then an HTTP probe), service/version detection, automatic TLS inspection on TLS ports. UDP: real DNS, NTP and SNMP probes; `open` / `closed` (ICMP unreachable) / `open\|filtered`. Port specs: `22,80`, `1-1000`, `top`, `all`. JSON/CSV reports. |
+| **Port & Service Scanner** | Threaded **TCP and UDP** scan over **IPv4 and IPv6** (`-4` / `-6`; checks for a route first). TCP: `open` / `closed` / `filtered`, banners (passive first, then an HTTP probe), service/version detection, automatic TLS inspection on TLS ports. UDP: real DNS, NTP and SNMP probes; `open` / `closed` (ICMP unreachable) / `open\|filtered`. Port specs: `22,80`, `1-1000`, `top`, `all`. JSON/CSV reports. |
 | **TLS Certificate Check** | Protocol, cipher, subject/issuer, validity, SANs, trust verdict, SHA-256 fingerprint, and findings (expired, expiring < 30 days, self-signed, untrusted, outdated protocol). |
 | **HTTP Security Headers** | Grades a site A+ to F (securityheaders.com style): HTTPS redirect, HSTS, CSP (unsafe-inline/eval, wildcards, nonces), clickjacking, nosniff, Referrer-Policy, Permissions-Policy, cookie flags, version leaks. Every finding comes with a fix hint. One normal GET request, follows up to 5 redirects. |
-| **Host Discovery** | TCP ping of a network (CIDR, max `/24`). |
+| **Host Discovery** | TCP ping of a network: IPv4 up to `/24`, IPv6 up to `/120` (a `/64` cannot be swept address by address). |
+| **Subdomain Discovery** | Passive: subdomains from public Certificate Transparency logs (crt.sh + CertSpotter, merged; one failing source is tolerated). Optional DNS check marks live names and **dangling CNAMEs** (possible subdomain-takeover leads). Nothing is sent to the target. |
 | **Packet Sniffer** | Wireshark-style live capture and decoding of IPv4 TCP/UDP/ICMP (DNS queries/answers included). tcpdump-like filters (`tcp and (port 80 or port 443) and not host 10.0.0.1`), duplicate-packet removal, `.pcap` export. Needs Administrator/root. |
 | **DNS Lookup** | A, AAAA, CNAME, MX, NS, TXT, SOA, CAA via the system resolver (or `--server`), UDP with TCP fallback; warns if your resolver invents answers for non-existent names (NXDOMAIN hijacking). |
 | **Email Security** | Spoofing protection grade: SPF (qualifier, 10-lookup limit, duplicates), DMARC (policy, pct, sp), DKIM at common selectors (incl. revoked keys), null MX, CAA. |
@@ -48,8 +49,12 @@ python main.py headers example.com                      # security header grade 
 python main.py dns example.com -t mx,txt
 python main.py mail example.com                         # SPF / DMARC / DKIM grade
 python main.py whois metu.edu.tr                        # RDAP, or WHOIS where there is no RDAP
+python main.py subdomains example.com --resolve --live  # CT logs + DNS, only names that exist
+python main.py subdomains example.com --format txt     # one name per line, for other tools
+python main.py scan ::1 -p 22,80                       # IPv6 (or: scan example.com -6)
 python main.py disclosure github.com                    # where to report vulnerabilities
 python main.py report example.com -o example.com-report.md   # passive assessment, Markdown
+python main.py report example.com --checks disclosure,headers,tls,mail,whois,subdomains
 python main.py --color never scan 127.0.0.1             # colour: auto (default) | always | never
 python main.py headers https://my.site --fail-under 70  # exit 1 below 70 (for CI)
 python main.py discover 192.168.1.0/24
@@ -97,6 +102,8 @@ Adding a tool = write a `BaseModule` subclass in `netshield/modules/` and list i
 * UDP: silence is reported as `open|filtered`, never as open. Unknown UDP ports get a single zero byte as probe, so only services that answer it are detected.
 * TLS certificate details come from Python's private `ssl._ssl._test_decode_cert`; if a future Python removes it, protocol/cipher/fingerprint/trust are still reported.
 * IPv6 is decoded from pcap files and on Linux live capture. **Live IPv6 capture on Windows is not supported.** On Windows the sniffer sees IPv4 only, on one interface, and needs an elevated terminal.
+* Subdomain discovery sends the searched domain to crt.sh and SSLMate CertSpotter. CT logs only show names that ever had a public certificate; internal names and names under a wildcard certificate stay hidden. crt.sh is often slow (30-60 s). "Dangling CNAME" is a lead, not proof: verify by hand and never claim the resource yourself.
+* IPv6 scanning was tested on the loopback (`::1`) and on the machine's own link-local address, not against a global IPv6 host (the development machine has no IPv6 internet connectivity). Link-local targets need their interface: `scan fe80::1%15`, `discover fe80::/120%15` (the number after `%` is the interface index).
 * DMARC is inherited from parent domains (walking up to two labels, without a public-suffix list). WHOIS text formats differ per registry, so the WHOIS fallback is best-effort; RDAP results are structured.
 * The tools give leads, not report-ready findings: some resolvers (including the one this was developed on) tamper with answers. Re-check with `--server 1.1.1.1` and by hand before contacting anyone.
 * SPF lookup counting is top-level only (nested `include:` records are not followed). DKIM can only be found at well-known selector names, so "not found" never proves it is missing.
@@ -115,6 +122,7 @@ Adding a tool = write a `BaseModule` subclass in `netshield/modules/` and list i
 - [ ] More service probes and signatures (UDP: SSDP, mDNS, NetBIOS)
 - [x] HTTP security header audit
 - [x] DNS lookup, email security (SPF/DMARC/DKIM), WHOIS/RDAP, security.txt finder, `.pcapng` reading, coloured CLI output
+- [x] Passive subdomain discovery (CT logs), IPv6 scanning and discovery
 - [ ] Live IPv6 capture on Windows (needs Npcap), HTTP request/response view
 - [ ] Logging, recursive SPF lookup counting, public-suffix list for DMARC organisational domains
 

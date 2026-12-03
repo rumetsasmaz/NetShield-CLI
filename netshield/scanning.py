@@ -171,12 +171,77 @@ def _to_port(text):
     return value
 
 
-def resolve_target(target):
-    """Hostname or IP -> IPv4 string. Raises ValueError if it cannot resolve."""
+def resolve_target(target, family=None):
+    """Hostname or IP -> IP string. Raises ValueError if it cannot resolve.
+
+    family: None (IPv4 preferred, IPv6 if the name has only AAAA), 4 or 6.
+    Windows returns no AAAA records when the machine has no IPv6 connectivity,
+    so for family 6 our own DNS client is asked as a fallback.
+    """
+    target = target.strip().strip("[]")
     try:
-        return socket.gethostbyname(target)
-    except socket.gaierror:
-        raise ValueError(f"could not resolve '{target}'") from None
+        literal = ipaddress.ip_address(target)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        if family and literal.version != family:
+            raise ValueError(f"{target} is an IPv{literal.version} address, but IPv{family} was requested")
+        return str(literal)
+
+    wanted = {4: (socket.AF_INET,), 6: (socket.AF_INET6,), None: (socket.AF_INET, socket.AF_INET6)}[family]
+    for address_family in wanted:
+        try:
+            infos = socket.getaddrinfo(target, None, address_family, socket.SOCK_STREAM)
+        except (socket.gaierror, UnicodeError):
+            continue
+        if infos:
+            address = infos[0][4][0]
+            scope = infos[0][4][3] if len(infos[0][4]) == 4 else 0
+            if scope and "%" not in address and address.lower().startswith("fe80"):
+                address = f"{address}%{scope}"    # link-local addresses need their interface (zone)
+            return address
+    if family in (6, None):
+        from netshield import dnsclient       # local import: dnsclient imports sniffing
+        try:
+            addresses = dnsclient.query(target, "AAAA").values("AAAA")
+        except (dnsclient.DnsError, ValueError):
+            addresses = []
+        if addresses:
+            return addresses[0]
+    raise ValueError(f"could not resolve '{target}'" + (f" to an IPv{family} address" if family else ""))
+
+
+def split_host_port(text, default_port):
+    """'host', 'host:443', '[2001:db8::1]:443' or a bare IPv6 address -> (host, port)."""
+    text = text.strip()
+    if text.startswith("["):
+        host, _, rest = text[1:].partition("]")
+        port = rest.lstrip(":")
+    elif text.count(":") == 1:
+        host, _, port = text.partition(":")
+    else:
+        host, port = text, ""
+    if port and not port.isdigit():
+        raise ValueError(f"'{port}' is not a port number")
+    return host, int(port) if port else default_port
+
+
+def address_family(ip):
+    return socket.AF_INET6 if ":" in ip else socket.AF_INET
+
+
+def check_route(ip):
+    """Raise ValueError early if this machine has no route to ip (e.g. no IPv6 at all).
+
+    A UDP connect() sends nothing; it only asks the OS to pick a route.
+    """
+    with socket.socket(address_family(ip), socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect((ip, 9))
+        except OSError as error:
+            kind, shown = ("IPv6", f"[{ip}]") if ":" in ip else ("IPv4", ip)
+            raise ValueError(f"no route to {shown}: this machine has no working {kind} connectivity "
+                             f"to it ({error.strerror or error})") from None
 
 
 def hostname_or_none(target):
@@ -242,6 +307,7 @@ def _grab_banner(sock, ip, port, timeout, server_name=None):
     the HTTP Host header (virtual hosts and CDNs answer differently per name).
     """
     name = server_name or ip
+    host_header = f"[{name}]" if ":" in name else name      # IPv6 literals need brackets
     sock.settimeout(min(timeout, 1.5))
     try:
         data = sock.recv(1024)
@@ -258,7 +324,7 @@ def _grab_banner(sock, ip, port, timeout, server_name=None):
             sock = context.wrap_socket(sock, server_hostname=name)
         # The service stayed silent, so ask it something. Silent services that
         # are not HTTP simply do not answer; the timeout bounds the cost.
-        sock.sendall(f"HEAD / HTTP/1.0\r\nHost: {name}\r\n\r\n".encode())
+        sock.sendall(f"HEAD / HTTP/1.0\r\nHost: {host_header}\r\n\r\n".encode())
         return _clean(sock.recv(2048))
     except (socket.timeout, ssl.SSLError, OSError):
         pass
@@ -271,7 +337,7 @@ def probe_port(ip, port, timeout=DEFAULT_TIMEOUT, grab_banner=True, server_name=
     server_name: the hostname the user typed (None when they gave an IP), so TLS
     SNI, the Host header and certificate hostname checks use the right name.
     """
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock = socket.socket(address_family(ip), socket.SOCK_STREAM)
     sock.settimeout(timeout)
     try:
         state = _classify(sock.connect_ex((ip, port)))
@@ -453,7 +519,7 @@ def probe_udp_port(ip, port, timeout=UDP_TIMEOUT):
     probe = _UDP_PROBES.get(port, b"\x00")
     result = PortResult(port=port, state=OPEN_FILTERED, service=service_name(port, "udp"),
                         protocol="udp")
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock = socket.socket(address_family(ip), socket.SOCK_DGRAM)
     sock.settimeout(timeout)
     try:
         sock.connect((ip, port))  # sends nothing, but lets the OS report ICMP errors
@@ -512,17 +578,32 @@ DISCOVERY_PORTS = (80, 443, 22, 445, 3389, 135)
 
 
 def expand_network(cidr):
-    """'192.168.1.0/24' -> list of host IPs. Refuses anything bigger than a /24."""
+    """'192.168.1.0/24' or 'fd00::/120' -> list of host IPs, at most 256 addresses.
+
+    IPv6 subnets are normally /64 (2^64 addresses), far too many to probe one by
+    one, so IPv6 is limited to /120 or smaller: use it for small known ranges.
+    A link-local range may carry its interface: 'fe80::/120%15' or 'fe80::%15/120'.
+    """
+    text, zone = cidr.strip(), ""
+    if "%" in text:
+        address, _, rest = text.partition("%")
+        zone, _, length = rest.partition("/")
+        text = address + (f"/{length}" if length else "")
+        if not zone or not zone.replace("-", "").isalnum():
+            raise ValueError(f"'{cidr}' has an invalid interface (zone) after '%'")
     try:
-        network = ipaddress.ip_network(cidr.strip(), strict=False)
+        network = ipaddress.ip_network(text, strict=False)
     except ValueError:
-        raise ValueError(f"'{cidr}' is not a valid network (example: 192.168.1.0/24)") from None
-    if network.version != 4:
-        raise ValueError("only IPv4 networks are supported")
+        raise ValueError(f"'{cidr}' is not a valid network (examples: 192.168.1.0/24, fd00::/120)") from None
     if network.num_addresses > _MAX_HOSTS:
-        raise ValueError("network too large, the limit is a /24 (256 addresses)")
-    hosts = list(network.hosts())
-    return [str(h) for h in hosts] or [str(network.network_address)]
+        limit = "/24" if network.version == 4 else "/120"
+        raise ValueError(f"network too large, the limit is a {limit} (256 addresses)"
+                         + (". IPv6 /64 subnets cannot be swept address by address." if network.version == 6
+                            else ""))
+    if zone and network.version != 6:
+        raise ValueError("an interface (%zone) is only meaningful for IPv6 link-local addresses")
+    hosts = [str(h) for h in network.hosts()] or [str(network.network_address)]
+    return [f"{host}%{zone}" for host in hosts] if zone else hosts
 
 
 def host_is_up(ip, timeout=DEFAULT_TIMEOUT, ports=DISCOVERY_PORTS):
@@ -531,7 +612,7 @@ def host_is_up(ip, timeout=DEFAULT_TIMEOUT, ports=DISCOVERY_PORTS):
     A refusal proves something answered, so it counts as alive too.
     """
     for port in ports:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock = socket.socket(address_family(ip), socket.SOCK_STREAM)
         sock.settimeout(timeout)
         try:
             code = sock.connect_ex((ip, port))
@@ -554,4 +635,4 @@ def discover_hosts(cidr, timeout=DEFAULT_TIMEOUT, workers=64, progress=None):
                 alive.append(futures[future])
             if progress:
                 progress(done, len(futures))
-    return sorted(alive, key=lambda ip: tuple(int(p) for p in ip.split(".")))
+    return sorted(alive, key=ipaddress.ip_address)
