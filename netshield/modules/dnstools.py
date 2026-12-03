@@ -1,4 +1,4 @@
-from netshield import disclosure, dnsclient, mailsec, whois
+from netshield import disclosure, dnsclient, mailsec, subdomains, whois
 from netshield.base import BaseModule
 from netshield.theme import STATUS_ROLES, ask, say
 
@@ -84,3 +84,20 @@ class DisclosureModule(BaseModule):
             return
         for status, text in disclosure.report_lines(domain, result):
             say(STATUS_ROLES[status], text)
+
+
+class SubdomainModule(BaseModule):
+    name = "Subdomain Discovery (CT logs)"
+    description = "Passive: subdomains from public Certificate Transparency logs, optional DNS check"
+
+    def run(self):
+        domain = ask("Domain (e.g. example.com):")
+        check_dns = ask("Look the names up in DNS too? [Y/n]:").lower() not in ("n", "no")
+        say("dim", "Asking crt.sh and CertSpotter; crt.sh can take up to a minute...")
+        try:
+            result = subdomains.discover(domain, resolve_names=check_dns)
+        except subdomains.DiscoveryError as error:
+            say("error", f"[-] {error}")
+            return
+        for role, text in subdomains.report_lines(result):
+            say(role, text)

@@ -55,7 +55,8 @@ def format_table(results):
 
 
 def format_tls_report(host, port, info):
-    lines = [f"TLS report for {host}:{port}",
+    shown = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+    lines = [f"TLS report for {shown}",
              f"  Protocol : {info['version']}   Cipher: {info['cipher']} ({info['bits']}-bit)",
              f"  Subject  : {info['subject'] or '(unknown)'}",
              f"  Issuer   : {info['issuer'] or '(unknown)'}",
@@ -92,6 +93,7 @@ class PortScannerModule(BaseModule):
         protocol = "udp" if ask("Protocol tcp/udp [tcp]:").lower() == "udp" else "tcp"
         try:
             ip = scanning.resolve_target(target)
+            scanning.check_route(ip)
             ports = scanning.parse_ports(
                 ask("Ports (e.g. 22,80,443 | 1-1000 | top | all) [top]:") or "top", protocol)
         except ValueError as error:
@@ -136,14 +138,13 @@ class TlsCheckModule(BaseModule):
     description = "Protocol, cipher, certificate validity, trust and weaknesses of a TLS service"
 
     def run(self):
-        text = ask("Host or host:port (default port 443):")
-        host, _, port_text = text.partition(":") if text.count(":") == 1 else (text, "", "")
-        if not host:
-            say("error", "[-] No host given.")
-            return
+        text = ask("Host, host:port or [IPv6]:port (default port 443):")
         try:
-            port = int(port_text) if port_text else 443
+            host, port = scanning.split_host_port(text, 443)
+            if not host:
+                raise ValueError("no host given")
             ip = scanning.resolve_target(host)
+            scanning.check_route(ip)
             info = scanning.tls_info(ip, port, server_name=host)
         except ValueError as error:
             say("error", f"[-] {error}")
@@ -159,9 +160,10 @@ class HostDiscoveryModule(BaseModule):
     description = "Find live hosts in a network (TCP ping, max /24)"
 
     def run(self):
-        cidr = ask("Network in CIDR form (e.g. 192.168.1.0/24):")
+        cidr = ask("Network in CIDR form (e.g. 192.168.1.0/24 or fd00::/120):")
         try:
             hosts = scanning.expand_network(cidr)
+            scanning.check_route(hosts[0])
         except ValueError as error:
             say("error", f"[-] {error}")
             return

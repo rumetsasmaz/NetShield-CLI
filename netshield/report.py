@@ -11,10 +11,12 @@ import json
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
-from netshield import disclosure, dnsclient, mailsec, scanning, webaudit, whois
+from netshield import disclosure, dnsclient, mailsec, scanning, subdomains, webaudit, whois
 from netshield.webaudit import FAIL, INFO, PASS, WARN
 
-CHECKS = ("disclosure", "headers", "tls", "mail", "whois")
+CHECKS = ("disclosure", "headers", "tls", "mail", "whois")          # run by default
+# Optional: asks third-party CT services (crt.sh, CertSpotter) and can take a minute.
+ALL_CHECKS = CHECKS + ("subdomains",)
 SEVERITIES = ("High", "Medium", "Low", "Informational")
 
 # (finding name, status) -> severity. Anything not listed: FAIL -> Low, WARN -> Informational.
@@ -53,6 +55,7 @@ _IMPACT = {
     "TLS": "Users see certificate warnings or connections can be intercepted, depending on the issue.",
     "security.txt": "Security researchers have no clear, official way to report problems.",
     "Expires": "An expired security.txt suggests the listed contacts may no longer be monitored.",
+    "Dangling CNAME": "The name points to a resource that no longer exists. If someone else can create that resource (e.g. a cloud app or bucket), they control content on the company's own subdomain (subdomain takeover).",
 }
 
 # Fixes for findings whose check does not provide one itself.
@@ -87,6 +90,7 @@ class Assessment:
     errors: dict = field(default_factory=dict)       # check -> message
     contact: list = field(default_factory=list)      # lines about where to report
     notes: list = field(default_factory=list)
+    subdomains: list = field(default_factory=list)   # [(name, status)] from CT logs
 
     def counts(self):
         return {s: sum(i.severity == s for i in self.items) for s in SEVERITIES}
@@ -195,6 +199,25 @@ def assess(domain, checks=CHECKS, timeout=10.0, dns_server=None):
         except whois.WhoisError as error:
             result.errors["whois"] = str(error)
 
+    if "subdomains" in checks:
+        try:
+            found = subdomains.discover(domain, resolve_names=True, dns_server=dns_server)
+            result.subdomains = [(s.name, s.status) for s in found.subdomains]
+            result.grades["subdomains"] = (f"{len(found.subdomains)} in CT logs, "
+                                           f"{sum(s.status == 'resolves' for s in found.subdomains)} resolve")
+            for sub in found.subdomains:
+                if sub.status == "dangling CNAME":
+                    result.items.append(ReportItem(
+                        title=f"Dangling CNAME: {sub.name} -> {sub.cname}", severity="Medium",
+                        check="subdomains", evidence=f"{sub.name} CNAME {sub.cname}; {sub.cname} does not exist "
+                                                     "(NXDOMAIN)",
+                        impact=_IMPACT["Dangling CNAME"],
+                        fix="Remove the DNS record, or re-create the resource it points to.",
+                        reproduce=f"nslookup -type=CNAME {sub.name}  and  nslookup {sub.cname}"))
+            result.notes += found.notes + [f"{s} failed: {m}" for s, m in found.errors.items()]
+        except subdomains.DiscoveryError as error:
+            result.errors["subdomains"] = str(error)
+
     result.items.sort(key=lambda item: SEVERITIES.index(item.severity))
     return result
 
@@ -234,6 +257,12 @@ def to_markdown(result):
             lines.append(f"- **How to verify:** `{item.reproduce}`")
         if item.fix:
             lines.append(f"- **Recommended fix:** {item.fix}")
+        lines.append("")
+    if result.subdomains:
+        lines += ["## Appendix: subdomains in Certificate Transparency logs", "",
+                  "Found passively in public CT logs. Being listed here is not permission to test a name: "
+                  "check the programme's scope.", "", "| Name | DNS |", "|---|---|"]
+        lines += [f"| {name} | {status or '-'} |" for name, status in result.subdomains]
         lines.append("")
     if result.errors or result.notes:
         lines += ["## Notes", ""]

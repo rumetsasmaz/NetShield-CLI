@@ -74,7 +74,7 @@ def test_expand_network():
     assert len(sc.expand_network("10.0.0.0/24")) == 254
 
 
-@pytest.mark.parametrize("bad", ["10.0.0.0/8", "abc", "10.0.0.0/23", "::1/128"])
+@pytest.mark.parametrize("bad", ["10.0.0.0/8", "abc", "10.0.0.0/23", "fd00::/64", "fd00::/119"])
 def test_expand_network_rejects(bad):
     with pytest.raises(ValueError):
         sc.expand_network(bad)
@@ -83,11 +83,13 @@ def test_expand_network_rejects(bad):
 def test_resolve_target(monkeypatch):
     assert sc.resolve_target("127.0.0.1") == "127.0.0.1"
 
-    def fail(name):
+    def fail(*args, **kwargs):
         raise socket.gaierror("no such host")
 
-    # simulate a failed lookup: some networks hijack DNS and resolve anything
-    monkeypatch.setattr(socket, "gethostbyname", fail)
+    # simulate a failed lookup everywhere: some networks hijack DNS and resolve anything
+    from netshield import dnsclient
+    monkeypatch.setattr(socket, "getaddrinfo", fail)
+    monkeypatch.setattr(dnsclient, "query", lambda *a, **k: dnsclient.Answer("NXDOMAIN", [], "fake"))
     with pytest.raises(ValueError, match="could not resolve"):
         sc.resolve_target("example.invalid")
 

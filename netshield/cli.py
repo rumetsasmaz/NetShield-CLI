@@ -12,7 +12,8 @@ import json
 import socket
 from datetime import datetime
 
-from netshield import disclosure, mailsec, report, scanning, sniffing, theme, webaudit, whois
+from netshield import (disclosure, mailsec, report, scanning, sniffing, subdomains, theme, webaudit,
+                       whois)
 from netshield.modules.analyzer import format_stream_list
 from netshield.modules.dnstools import DEFAULT_TYPES, lookup_lines
 from netshield.modules.hashing import ALGORITHMS, hash_text
@@ -34,7 +35,8 @@ def build_parser():
     sub = parser.add_subparsers(dest="command", required=True)
 
     scan = sub.add_parser("scan", help="TCP (default) or UDP port & service scan")
-    scan.add_argument("target", help="IP address or hostname")
+    scan.add_argument("target", help="IP address (IPv4 or IPv6) or hostname")
+    _add_family_options(scan)
     scan.add_argument("-p", "--ports", default="top",
                       help="22,80 | 1-1000 | top | all (default: top)")
     scan.add_argument("--udp", action="store_true",
@@ -51,7 +53,7 @@ def build_parser():
                       help="confirm you are authorised to scan a non-local target")
 
     disc = sub.add_parser("discover", help="find live hosts in a network (max /24)")
-    disc.add_argument("network", help="CIDR, e.g. 192.168.1.0/24")
+    disc.add_argument("network", help="CIDR, e.g. 192.168.1.0/24 or fd00::/120")
     disc.add_argument("-t", "--timeout", type=float, default=scanning.DEFAULT_TIMEOUT)
     disc.add_argument("--yes", action="store_true", help="confirm you are authorised")
 
@@ -74,7 +76,8 @@ def build_parser():
                          help="drop byte-identical copies (e.g. pktmon logs each packet several times)")
 
     tls = sub.add_parser("tls", help="inspect a TLS service: protocol, certificate, weaknesses")
-    tls.add_argument("target", help="host or host:port (default port 443)")
+    tls.add_argument("target", help="host, host:port or [IPv6]:port (default port 443)")
+    _add_family_options(tls)
     tls.add_argument("-t", "--timeout", type=float, default=scanning.DEFAULT_TIMEOUT)
 
     headers = sub.add_parser("headers", help="grade a website's HTTP security headers")
@@ -97,6 +100,20 @@ def build_parser():
     _add_server_option(mail)
     _add_report_options(mail)
 
+    subs = sub.add_parser("subdomains", help="passive subdomain discovery from Certificate Transparency logs")
+    subs.add_argument("domain")
+    subs.add_argument("--resolve", action="store_true",
+                      help="look each name up in DNS (live / no record / dangling CNAME)")
+    subs.add_argument("--live", action="store_true", help="with --resolve: hide names without DNS records")
+    subs.add_argument("--sources", default=",".join(subdomains.SOURCES),
+                      help=f"comma-separated subset of {','.join(subdomains.SOURCES)}")
+    subs.add_argument("--limit", type=int, default=500, help="keep at most N names (default 500)")
+    subs.add_argument("-t", "--timeout", type=float, default=45.0, help="seconds per CT source (crt.sh is slow)")
+    subs.add_argument("--format", choices=("table", "json", "txt"), default="table",
+                      help="txt: one name per line, for other tools")
+    subs.add_argument("-o", "--output", help="write the result to this file")
+    _add_server_option(subs)
+
     who = sub.add_parser("whois", help="domain registration data (RDAP, WHOIS fallback)")
     who.add_argument("domain")
     who.add_argument("-t", "--timeout", type=float, default=10.0)
@@ -110,7 +127,8 @@ def build_parser():
     rep = sub.add_parser("report", help="passive assessment of a domain as a Markdown/JSON report")
     rep.add_argument("domain")
     rep.add_argument("--checks", default=",".join(report.CHECKS),
-                     help=f"comma-separated subset of {','.join(report.CHECKS)}")
+                     help=f"comma-separated, from {','.join(report.ALL_CHECKS)} "
+                          f"(default {','.join(report.CHECKS)}; subdomains asks crt.sh/CertSpotter)")
     rep.add_argument("--format", choices=("md", "json"), default="md")
     rep.add_argument("-o", "--output", help="write the report to this file")
     rep.add_argument("-t", "--timeout", type=float, default=10.0)
@@ -134,6 +152,12 @@ def _add_report_options(parser):
     parser.add_argument("-o", "--output", help="write the report to this file")
     parser.add_argument("--fail-under", type=int, metavar="SCORE",
                         help="exit with code 1 if the score is below SCORE (useful in CI)")
+
+
+def _add_family_options(parser):
+    family = parser.add_mutually_exclusive_group()
+    family.add_argument("-4", dest="family", action="store_const", const=4, help="use IPv4 only")
+    family.add_argument("-6", dest="family", action="store_const", const=6, help="use IPv6 only")
 
 
 def _add_server_option(parser):
@@ -208,7 +232,8 @@ def _authorised(ip, assume_yes):
 # --- commands ----------------------------------------------------------------
 def cmd_scan(args):
     protocol = "udp" if args.udp else "tcp"
-    ip = scanning.resolve_target(args.target)
+    ip = scanning.resolve_target(args.target, args.family)
+    scanning.check_route(ip)
     ports = scanning.parse_ports(args.ports, protocol)
     if not _authorised(ip, args.yes):
         say("error", "[-] Cancelled.")
@@ -246,6 +271,7 @@ def cmd_scan(args):
 
 def cmd_discover(args):
     hosts = scanning.expand_network(args.network)
+    scanning.check_route(hosts[0])
     if not (args.yes or input(
             f"Probe {len(hosts)} addresses? Only on networks you own/administer [y/N]: "
     ).strip().lower() in ("y", "yes")):
@@ -283,9 +309,9 @@ def cmd_sniff(args):
 
 
 def cmd_tls(args):
-    host, _, port_text = args.target.partition(":") if args.target.count(":") == 1 else (args.target, "", "")
-    port = int(port_text) if port_text else 443
-    ip = scanning.resolve_target(host)
+    host, port = scanning.split_host_port(args.target, 443)
+    ip = scanning.resolve_target(host, args.family)
+    scanning.check_route(ip)
     try:
         info = scanning.tls_info(ip, port, timeout=args.timeout, server_name=host)
     except OSError as error:  # includes ssl.SSLError and timeouts
@@ -324,6 +350,24 @@ def cmd_mail(args):
     return _check_fail_under(args, report.score, code)
 
 
+def cmd_subdomains(args):
+    sources = [s.strip().lower() for s in args.sources.split(",") if s.strip()]
+    unknown = [s for s in sources if s not in subdomains.SOURCES]
+    if unknown or not sources:
+        raise ValueError(f"unknown source(s) {', '.join(unknown) or '(none)'}; "
+                         f"choose from {', '.join(subdomains.SOURCES)}")
+    result = subdomains.discover(args.domain, sources=tuple(sources), timeout=args.timeout,
+                                 resolve_names=args.resolve, dns_server=_check_server(args.server),
+                                 limit=args.limit)
+    if args.format == "json":
+        return _output(_plain(json.dumps(result.to_dict(), indent=2)), args.output)
+    if args.format == "txt":
+        names = [s.name for s in result.subdomains
+                 if not (args.live and s.status in ("no record", "lookup failed"))]
+        return _output(_plain("\n".join(names)), args.output)
+    return _output(subdomains.report_lines(result, show_all=not args.live), args.output)
+
+
 def cmd_whois(args):
     info = whois.lookup(args.domain, timeout=args.timeout)
     if args.format == "json":
@@ -333,10 +377,10 @@ def cmd_whois(args):
 
 def cmd_report(args):
     checks = [c.strip().lower() for c in args.checks.split(",") if c.strip()]
-    unknown = [c for c in checks if c not in report.CHECKS]
+    unknown = [c for c in checks if c not in report.ALL_CHECKS]
     if unknown or not checks:
         raise ValueError(f"unknown check(s) {', '.join(unknown) or '(none given)'}; "
-                         f"choose from {', '.join(report.CHECKS)}")
+                         f"choose from {', '.join(report.ALL_CHECKS)}")
     result = report.assess(args.domain, checks=checks, timeout=args.timeout,
                            dns_server=_check_server(args.server))
     text = report.to_json(result) if args.format == "json" else report.to_markdown(result)
@@ -423,7 +467,7 @@ def cmd_passwd(args):
 COMMANDS = {"scan": cmd_scan, "discover": cmd_discover, "sniff": cmd_sniff,
             "analyze": cmd_analyze, "tls": cmd_tls, "headers": cmd_headers,
             "dns": cmd_dns, "mail": cmd_mail, "whois": cmd_whois, "disclosure": cmd_disclosure,
-            "report": cmd_report,
+            "report": cmd_report, "subdomains": cmd_subdomains,
             "ports": cmd_ports, "hash": cmd_hash, "passwd": cmd_passwd}
 
 

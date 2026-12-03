@@ -148,3 +148,29 @@ def test_cli_report_json_and_bad_checks(fake_checks, capsys):
     assert cli.run(["report", "shop.test", "--format", "json", "--checks", "headers,mail"]) == 0
     assert json.loads(capsys.readouterr().out)["grades"].keys() == {"headers", "mail"}
     assert cli.run(["report", "shop.test", "--checks", "headers,portscan"]) == 1
+
+
+def test_optional_subdomain_check_adds_appendix_and_dangling_findings(monkeypatch):
+    from netshield import subdomains
+
+    def fake_discover(domain, resolve_names=False, dns_server=None, **kwargs):
+        found = subdomains.Discovery(domain=domain)
+        live = subdomains.Subdomain("www.shop.test", status="resolves")
+        dangling = subdomains.Subdomain("blog.shop.test", cname="old.herokuapp.test", status="dangling CNAME")
+        found.subdomains = [live, dangling]
+        return found
+
+    monkeypatch.setattr(subdomains, "discover", fake_discover)
+    result = report.assess("shop.test", checks=("subdomains",))
+    assert result.grades["subdomains"] == "2 in CT logs, 1 resolve"
+    [item] = result.items
+    assert item.severity == "Medium" and item.title == "Dangling CNAME: blog.shop.test -> old.herokuapp.test"
+    text = report.to_markdown(result)
+    assert "## Appendix: subdomains in Certificate Transparency logs" in text
+    assert "| blog.shop.test | dangling CNAME |" in text
+
+
+def test_subdomains_is_not_a_default_check(fake_checks):
+    assert "subdomains" not in report.CHECKS and "subdomains" in report.ALL_CHECKS
+    report.assess("shop.test")
+    assert "subdomains" not in fake_checks
