@@ -194,7 +194,8 @@ def assess(domain, checks=CHECKS, timeout=10.0, dns_server=None, headers=None):
     if "whois" in checks:
         try:
             info = whois.lookup(domain, timeout=timeout)
-            result.grades["whois"] = f"registered until {info.expires[:10] or 'unknown'}"
+            expires = info.expires.split("T")[0].rstrip(".") if info.expires else "unknown"
+            result.grades["whois"] = f"registered until {expires}"      # '2027-Nov-27' is 11 chars
             result.items += _items_from_findings(info.findings, "whois", domain)
         except whois.WhoisError as error:
             result.errors["whois"] = str(error)

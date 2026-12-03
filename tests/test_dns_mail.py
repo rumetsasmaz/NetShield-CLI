@@ -361,3 +361,51 @@ def test_cli_mail_fail_under_and_errors(monkeypatch):
     assert cli.run(["mail", "gone.test"]) == 1
     assert cli.run(["dns", "gone.test"]) == 0          # prints the NXDOMAIN message
     assert cli.run(["mail", "x.test", "--server", "not-an-ip"]) == 1
+
+
+# --- networks that drop UDP DNS (seen on a real network) -----------------------------------
+@pytest.fixture
+def no_udp(monkeypatch):
+    monkeypatch.setattr(dc, "_udp_blocked", set())
+    calls = []
+
+    def udp_times_out(server, payload, timeout, port=53):
+        calls.append(("udp", server))
+        raise TimeoutError("timed out")
+
+    def tcp_answers(server, payload, timeout, port=53):
+        calls.append(("tcp", server))
+        return reply(payload, [rr(16, txt_rdata(b"netshield-verify=abc"))])
+
+    monkeypatch.setattr(dc, "_ask_udp", udp_times_out)
+    monkeypatch.setattr(dc, "_ask_tcp", tcp_answers)
+    return calls
+
+
+def test_udp_timeout_falls_back_to_tcp_and_is_remembered(no_udp):
+    first = dc.query("_netshield.shop.test", "TXT", server="10.0.0.53")
+    assert first.values("TXT") == ["netshield-verify=abc"] and first.server == "10.0.0.53"
+    second = dc.query("shop.test", "TXT", server="10.0.0.53")
+    assert second.values("TXT") == ["netshield-verify=abc"]
+    assert no_udp == [("udp", "10.0.0.53"), ("tcp", "10.0.0.53"), ("tcp", "10.0.0.53")]   # UDP tried once
+
+
+def test_error_lists_every_server_tried(monkeypatch):
+    monkeypatch.setattr(dc, "_udp_blocked", set())
+
+    def dead(server, payload, timeout, port=53):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(dc, "_ask_udp", dead)
+    monkeypatch.setattr(dc, "_ask_tcp", dead)
+    with pytest.raises(dc.DnsError) as error:
+        dc.query("x.test", "A", servers=["10.0.0.1", "10.0.0.2"])
+    message = str(error.value)
+    assert "10.0.0.1: udp: timed out; tcp: timed out" in message and "10.0.0.2:" in message
+
+
+def test_windows_active_servers_come_first(monkeypatch):
+    monkeypatch.setattr(dc.sys, "platform", "win32")
+    monkeypatch.setattr(dc, "_windows_active_dns_servers", lambda: ["10.26.9.161"])
+    servers = dc.system_dns_servers()
+    assert servers[0] == "10.26.9.161" and servers.count("10.26.9.161") == 1
