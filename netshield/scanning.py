@@ -202,10 +202,12 @@ def resolve_target(target, family=None):
             if scope and "%" not in address and address.lower().startswith("fe80"):
                 address = f"{address}%{scope}"    # link-local addresses need their interface (zone)
             return address
-    if family in (6, None):
-        from netshield import dnsclient       # local import: dnsclient imports sniffing
+    # The OS resolver failed (it can, e.g. while a new domain's DNS settles or when the
+    # machine has no IPv6): ask our own DNS client, A before AAAA unless IPv6 was requested.
+    from netshield import dnsclient       # local import: dnsclient imports sniffing
+    for record_type in {4: ("A",), 6: ("AAAA",), None: ("A", "AAAA")}[family]:
         try:
-            addresses = dnsclient.query(target, "AAAA").values("AAAA")
+            addresses = dnsclient.query(target, record_type).values(record_type)
         except (dnsclient.DnsError, ValueError):
             addresses = []
         if addresses:

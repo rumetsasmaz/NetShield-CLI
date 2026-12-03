@@ -17,6 +17,7 @@ TYPES = {"A": 1, "NS": 2, "CNAME": 5, "SOA": 6, "MX": 15, "TXT": 16, "AAAA": 28,
 TYPE_NAMES = {number: name for name, number in TYPES.items()}
 RCODES = {0: "NOERROR", 1: "FORMERR", 2: "SERVFAIL", 3: "NXDOMAIN", 4: "NOTIMP", 5: "REFUSED"}
 FALLBACK_SERVER = "1.1.1.1"
+_udp_blocked = set()      # servers whose UDP replies never arrive on this network: use TCP
 
 
 class DnsError(ValueError):
@@ -139,10 +140,51 @@ def _split_servers(text):
     return [part for part in text.replace(",", " ").split() if part]
 
 
+def _windows_active_dns_servers():
+    """The resolvers Windows is using right now (iphlpapi GetNetworkParams). [] on failure.
+
+    The registry also keeps servers of networks you are no longer on, so these come first.
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class IP_ADDR_STRING(ctypes.Structure):
+            pass
+
+        IP_ADDR_STRING._fields_ = [("Next", ctypes.POINTER(IP_ADDR_STRING)), ("IpAddress", ctypes.c_char * 16),
+                                   ("IpMask", ctypes.c_char * 16), ("Context", wintypes.DWORD)]
+
+        class FIXED_INFO(ctypes.Structure):
+            _fields_ = [("HostName", ctypes.c_char * 132), ("DomainName", ctypes.c_char * 132),
+                        ("CurrentDnsServer", ctypes.POINTER(IP_ADDR_STRING)), ("DnsServerList", IP_ADDR_STRING),
+                        ("NodeType", wintypes.UINT), ("ScopeId", ctypes.c_char * 260),
+                        ("EnableRouting", wintypes.UINT), ("EnableProxy", wintypes.UINT),
+                        ("EnableDns", wintypes.UINT)]
+
+        size = wintypes.ULONG(0)
+        ctypes.windll.iphlpapi.GetNetworkParams(None, ctypes.byref(size))
+        buffer = ctypes.create_string_buffer(size.value)
+        if ctypes.windll.iphlpapi.GetNetworkParams(buffer, ctypes.byref(size)) != 0:
+            return []
+        node = ctypes.cast(buffer, ctypes.POINTER(FIXED_INFO)).contents.DnsServerList
+        servers = []
+        while True:
+            address = node.IpAddress.decode("ascii", errors="ignore").strip("\x00 ")
+            if address:
+                servers.append(address)
+            if not node.Next:
+                return servers
+            node = node.Next.contents
+    except (OSError, AttributeError, ValueError):
+        return []
+
+
 def system_dns_servers():
     """IPv4 resolvers configured on this machine (current settings first)."""
     servers = []
     if sys.platform == "win32":
+        servers += _windows_active_dns_servers()
         try:
             import winreg
             base = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters"
@@ -224,23 +266,34 @@ def query(name, record_type="A", server=None, timeout=3.0, port=53, servers=None
     """
     if servers is None:
         servers = [server] if server else (system_dns_servers() or [FALLBACK_SERVER])
-    last_error = "no DNS server configured"
+    errors = []
     for candidate in servers[:4]:
         ident = secrets.randbelow(65536)
         payload = build_query(name, record_type, ident)
         try:
-            answer, truncated = parse_response(_ask_udp(candidate, payload, timeout, port), ident)
+            try:
+                if (candidate, port) in _udp_blocked:
+                    raise OSError("udp blocked earlier on this network")
+                answer, truncated = parse_response(_ask_udp(candidate, payload, timeout, port), ident)
+            except OSError as udp_error:
+                # Some networks drop UDP DNS from programs other than the OS resolver
+                # but allow DNS over TCP, so ask the same server again over TCP.
+                try:
+                    answer, truncated = parse_response(_ask_tcp(candidate, payload, timeout, port), ident)
+                    _udp_blocked.add((candidate, port))      # TCP works, UDP does not: remember
+                except OSError as tcp_error:
+                    raise OSError(f"udp: {udp_error or 'timed out'}; tcp: {tcp_error or 'failed'}") from None
             if truncated:                       # large TXT sets etc. need TCP
                 answer, _ = parse_response(_ask_tcp(candidate, payload, timeout, port), ident)
         except (OSError, DnsError) as error:
-            last_error = f"{candidate}: {error}"
+            errors.append(f"{candidate}: {error or 'timed out'}")
             continue
         if answer.rcode in ("SERVFAIL", "REFUSED"):
-            last_error = f"{candidate}: {answer.rcode}"
+            errors.append(f"{candidate}: {answer.rcode}")
             continue
         answer.server = candidate
         return answer
-    raise DnsError(f"no DNS server answered ({last_error})")
+    raise DnsError("no DNS server answered (" + ("; ".join(errors) or "no DNS server configured") + ")")
 
 
 def txt_records(name, server=None, timeout=3.0):

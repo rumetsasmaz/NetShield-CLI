@@ -260,3 +260,22 @@ def test_scan_own_link_local_address():
     [expanded] = sc.expand_network(f"{host}/128%{zone}")
     assert expanded == address and sc.host_is_up(expanded, timeout=3, ports=(port,))
     server.close()
+
+
+def test_dns_client_fallback_asks_for_ipv4_first(monkeypatch):
+    """Regression: when the OS resolver failed, only AAAA was asked, so IPv4-only sites failed."""
+    def no_os_answer(*args, **kwargs):
+        raise socket.gaierror("no address")
+
+    asked = []
+
+    def query(name, record_type="A", *args, **kwargs):
+        asked.append(record_type)
+        values = {"A": "31.186.11.46"} if record_type == "A" else {}
+        return dnsclient.Answer("NOERROR", [dnsclient.Record(name, t, 60, v) for t, v in values.items()], "fake")
+
+    monkeypatch.setattr(socket, "getaddrinfo", no_os_answer)
+    monkeypatch.setattr(dnsclient, "query", query)
+    assert sc.resolve_target("site.test") == "31.186.11.46" and asked == ["A"]
+    with pytest.raises(ValueError):
+        sc.resolve_target("site.test", 6)            # IPv6 requested: A records are not used

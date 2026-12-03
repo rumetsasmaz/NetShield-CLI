@@ -174,3 +174,14 @@ def test_subdomains_is_not_a_default_check(fake_checks):
     assert "subdomains" not in report.CHECKS and "subdomains" in report.ALL_CHECKS
     report.assess("shop.test")
     assert "subdomains" not in fake_checks
+
+
+def test_whois_date_is_not_cut_off(monkeypatch):
+    """Regression: TRABIS dates like '2027-Nov-27' are 11 characters and were cut to 10."""
+    from netshield import whois
+    monkeypatch.setattr(whois, "lookup", lambda domain, timeout=10.0: whois.DomainInfo(
+        domain=domain, source="whois", expires="2027-Nov-27"))
+    assert report.assess("shop.test", checks=("whois",)).grades["whois"] == "registered until 2027-Nov-27"
+    monkeypatch.setattr(whois, "lookup", lambda domain, timeout=10.0: whois.DomainInfo(
+        domain=domain, source="rdap", expires="2028-10-09T18:20:50Z"))
+    assert report.assess("shop.test", checks=("whois",)).grades["whois"] == "registered until 2028-10-09"
