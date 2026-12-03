@@ -309,7 +309,7 @@ class _Redirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def audit_url(url, timeout=10.0, insecure=False):
+def audit_url(url, timeout=10.0, insecure=False, headers=None):
     """Fetch url (one GET, following up to 5 redirects) and audit its headers.
 
     insecure=True skips certificate verification, for self-signed test servers.
@@ -322,8 +322,9 @@ def audit_url(url, timeout=10.0, insecure=False):
         context.verify_mode = ssl.CERT_NONE
     redirects = _Redirects()
     opener = urllib.request.build_opener(redirects, urllib.request.HTTPSHandler(context=context))
-    request = urllib.request.Request(url, headers={"User-Agent": "NetShield-CLI header audit",
-                                                   "Accept": "*/*"})
+    request_headers = {"User-Agent": "NetShield-CLI header audit", "Accept": "*/*"}
+    request_headers.update(headers or {})          # e.g. a bug bounty programme's X-Bug-Bounty header
+    request = urllib.request.Request(url, headers=request_headers)
     try:
         response = opener.open(request, timeout=timeout)
     except urllib.error.HTTPError as error:

@@ -11,7 +11,7 @@ def fake_checks(monkeypatch):
     """Replace every network-facing check with canned results; records which ran."""
     ran = []
 
-    def security_txt(domain, timeout=10.0):
+    def security_txt(domain, timeout=10.0, headers=None):
         ran.append("disclosure")
         found = disclosure.SecurityTxt(url=f"https://{domain}/.well-known/security.txt",
                                        fields={"contact": ["mailto:sec@shop.test"], "policy": ["https://shop.test/vdp"]})
@@ -19,7 +19,7 @@ def fake_checks(monkeypatch):
                           Finding("Expires", WARN, "expired on 2020-01-01T00:00:00Z")]
         return found
 
-    def headers(url, timeout=10.0, insecure=False):
+    def headers(url, timeout=10.0, insecure=False, headers=None):
         ran.append("headers")
         findings = [Finding("HTTPS", FAIL, "served over plain HTTP and never redirects to HTTPS", 15, "Redirect."),
                     Finding("X-Content-Type-Options", PASS, "nosniff", 10),
@@ -92,7 +92,7 @@ def test_every_reported_item_has_impact_fix_and_verification(fake_checks):
 
 
 def test_failed_check_is_recorded_not_raised(fake_checks, monkeypatch):
-    def broken(url, timeout=10.0, insecure=False):
+    def broken(url, timeout=10.0, insecure=False, headers=None):
         raise webaudit.FetchError("could not connect: refused")
 
     monkeypatch.setattr(webaudit, "audit_url", broken)
@@ -109,7 +109,7 @@ def test_subset_of_checks(fake_checks):
 
 
 def test_missing_security_txt_becomes_informational_item(fake_checks, monkeypatch):
-    monkeypatch.setattr(disclosure, "find_security_txt", lambda domain, timeout=10.0: None)
+    monkeypatch.setattr(disclosure, "find_security_txt", lambda domain, timeout=10.0, headers=None: None)
     result = report.assess("shop.test", checks=("disclosure",))
     assert result.items[0].title == "No security.txt (RFC 9116)" and result.items[0].severity == "Informational"
     assert "bug bounty" in result.contact[0]
@@ -130,7 +130,7 @@ def test_json_round_trip(fake_checks):
 
 
 def test_clean_site_says_so(monkeypatch):
-    monkeypatch.setattr(webaudit, "audit_url", lambda url, timeout=10.0, insecure=False: webaudit.HeaderReport(
+    monkeypatch.setattr(webaudit, "audit_url", lambda url, timeout=10.0, insecure=False, headers=None: webaudit.HeaderReport(
         requested_url=url, url=url, status=200, findings=[Finding("HTTPS", PASS, "ok", 15)], score=100, grade="A+"))
     text = report.to_markdown(report.assess("good.test", checks=("headers",)))
     assert "No issues found by the passive checks." in text

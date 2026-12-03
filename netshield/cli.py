@@ -12,8 +12,9 @@ import json
 import socket
 from datetime import datetime
 
-from netshield import (disclosure, mailsec, report, scanning, sniffing, subdomains, theme, webaudit,
-                       whois)
+from netshield import (disclosure, mailsec, probe, report, scanning, sniffing, subdomains, theme,
+                       webaudit, whois)
+from netshield import scope as scope_module
 from netshield.modules.analyzer import format_stream_list
 from netshield.modules.dnstools import DEFAULT_TYPES, lookup_lines
 from netshield.modules.hashing import ALGORITHMS, hash_text
@@ -37,6 +38,7 @@ def build_parser():
     scan = sub.add_parser("scan", help="TCP (default) or UDP port & service scan")
     scan.add_argument("target", help="IP address (IPv4 or IPv6) or hostname")
     _add_family_options(scan)
+    _add_scope_option(scan)
     scan.add_argument("-p", "--ports", default="top",
                       help="22,80 | 1-1000 | top | all (default: top)")
     scan.add_argument("--udp", action="store_true",
@@ -45,6 +47,7 @@ def build_parser():
                       help=f"seconds per port (default {scanning.DEFAULT_TIMEOUT} TCP, "
                            f"{scanning.UDP_TIMEOUT} per attempt UDP)")
     scan.add_argument("-w", "--workers", type=int, default=100, help="threads (max 300)")
+    scan.add_argument("--rate", type=float, help="max connections per second (a scope file's rate is the ceiling)")
     scan.add_argument("--no-banner", action="store_true", help="skip banner grabbing")
     scan.add_argument("--all", action="store_true", help="also list closed/filtered ports")
     scan.add_argument("--format", choices=("table", "json", "csv"), default="table")
@@ -54,6 +57,7 @@ def build_parser():
 
     disc = sub.add_parser("discover", help="find live hosts in a network (max /24)")
     disc.add_argument("network", help="CIDR, e.g. 192.168.1.0/24 or fd00::/120")
+    _add_scope_option(disc)
     disc.add_argument("-t", "--timeout", type=float, default=scanning.DEFAULT_TIMEOUT)
     disc.add_argument("--yes", action="store_true", help="confirm you are authorised")
 
@@ -78,10 +82,12 @@ def build_parser():
     tls = sub.add_parser("tls", help="inspect a TLS service: protocol, certificate, weaknesses")
     tls.add_argument("target", help="host, host:port or [IPv6]:port (default port 443)")
     _add_family_options(tls)
+    _add_scope_option(tls)
     tls.add_argument("-t", "--timeout", type=float, default=scanning.DEFAULT_TIMEOUT)
 
     headers = sub.add_parser("headers", help="grade a website's HTTP security headers")
     headers.add_argument("url", help="e.g. example.com or https://example.com/login")
+    _add_scope_option(headers)
     headers.add_argument("-t", "--timeout", type=float, default=10.0)
     headers.add_argument("--insecure", action="store_true",
                          help="skip certificate verification (self-signed hosts you trust)")
@@ -102,6 +108,7 @@ def build_parser():
 
     subs = sub.add_parser("subdomains", help="passive subdomain discovery from Certificate Transparency logs")
     subs.add_argument("domain")
+    _add_scope_option(subs)
     subs.add_argument("--resolve", action="store_true",
                       help="look each name up in DNS (live / no record / dangling CNAME)")
     subs.add_argument("--live", action="store_true", help="with --resolve: hide names without DNS records")
@@ -121,11 +128,13 @@ def build_parser():
 
     disclose = sub.add_parser("disclosure", help="find where to report a vulnerability (security.txt)")
     disclose.add_argument("domain")
+    _add_scope_option(disclose)
     disclose.add_argument("-t", "--timeout", type=float, default=10.0)
     disclose.add_argument("--format", choices=("table", "json"), default="table")
 
     rep = sub.add_parser("report", help="passive assessment of a domain as a Markdown/JSON report")
     rep.add_argument("domain")
+    _add_scope_option(rep)
     rep.add_argument("--checks", default=",".join(report.CHECKS),
                      help=f"comma-separated, from {','.join(report.ALL_CHECKS)} "
                           f"(default {','.join(report.CHECKS)}; subdomains asks crt.sh/CertSpotter)")
@@ -133,6 +142,31 @@ def build_parser():
     rep.add_argument("-o", "--output", help="write the report to this file")
     rep.add_argument("-t", "--timeout", type=float, default=10.0)
     _add_server_option(rep)
+
+    prb = sub.add_parser("probe", help="find which hosts serve a website: status, title, technology")
+    prb.add_argument("targets", nargs="*", help="hosts or URLs (or use -l)")
+    prb.add_argument("-l", "--list", help="file with one host/URL per line ('-' = standard input)")
+    prb.add_argument("-p", "--ports", default="443,80", help="ports to try for bare hosts (default 443,80)")
+    prb.add_argument("-H", "--header", action="append", default=[], metavar="'Name: value'",
+                     help="extra request header (repeatable), e.g. the programme's X-Bug-Bounty header")
+    prb.add_argument("--rate", type=float, help="max requests per second (default: scope file, else 5)")
+    prb.add_argument("-t", "--timeout", type=float, default=8.0)
+    prb.add_argument("-w", "--workers", type=int, default=10)
+    prb.add_argument("--all", action="store_true", help="also list URLs that did not answer")
+    prb.add_argument("--format", choices=("table", "json", "txt"), default="table",
+                     help="txt: one live URL per line")
+    prb.add_argument("-o", "--output", help="write the result to this file")
+    prb.add_argument("--yes", action="store_true",
+                     help="without --scope: confirm you are authorised to contact every host")
+    _add_scope_option(prb)
+
+    scp = sub.add_parser("scope", help="create a scope file or check targets against one")
+    scope_sub = scp.add_subparsers(dest="scope_command", required=True)
+    scope_init = scope_sub.add_parser("init", help="write a commented template scope file")
+    scope_init.add_argument("file", nargs="?", default="program.scope")
+    scope_check = scope_sub.add_parser("check", help="show whether each target is in scope")
+    scope_check.add_argument("file")
+    scope_check.add_argument("targets", nargs="+")
 
     ports = sub.add_parser("ports", help="look up a port number or service name")
     ports.add_argument("query")
@@ -158,6 +192,25 @@ def _add_family_options(parser):
     family = parser.add_mutually_exclusive_group()
     family.add_argument("-4", dest="family", action="store_const", const=4, help="use IPv4 only")
     family.add_argument("-6", dest="family", action="store_const", const=6, help="use IPv6 only")
+
+
+def _add_scope_option(parser):
+    parser.add_argument("--scope", metavar="FILE",
+                        help="programme scope file: out-of-scope targets are refused, its header is sent and its "
+             "rate is the ceiling (see 'scope init')")
+
+
+def _load_scope(args):
+    return scope_module.load_scope(args.scope) if getattr(args, "scope", None) else None
+
+
+def _effective_rate(requested, program):
+    """A scope file's rate is a ceiling the command line cannot raise."""
+    if program is None:
+        return requested
+    if requested and requested > program.rate:
+        say("warn", f"[!] --rate {requested:g} lowered to the scope file's limit of {program.rate:g}/s")
+    return min(requested, program.rate) if requested else program.rate
 
 
 def _add_server_option(parser):
@@ -232,16 +285,20 @@ def _authorised(ip, assume_yes):
 # --- commands ----------------------------------------------------------------
 def cmd_scan(args):
     protocol = "udp" if args.udp else "tcp"
+    program = _load_scope(args)
     ip = scanning.resolve_target(args.target, args.family)
+    if program:
+        program.require(args.target, ip)
     scanning.check_route(ip)
     ports = scanning.parse_ports(args.ports, protocol)
-    if not _authorised(ip, args.yes):
+    if not program and not _authorised(ip, args.yes):
         say("error", "[-] Cancelled.")
         return 1
     started = datetime.now()
     results = scanning.scan_ports(ip, ports, timeout=args.timeout, workers=args.workers,
                                   grab_banner=not args.no_banner, protocol=protocol,
-                                  server_name=scanning.hostname_or_none(args.target))
+                                  server_name=scanning.hostname_or_none(args.target),
+                                  rate=_effective_rate(args.rate, program))
     if args.all:
         shown = results
     else:
@@ -271,8 +328,14 @@ def cmd_scan(args):
 
 def cmd_discover(args):
     hosts = scanning.expand_network(args.network)
+    program = _load_scope(args)
+    if program:
+        outside = [h for h in hosts if not program.allows(h)]
+        if outside:
+            raise scope_module.ScopeError(f"refusing: {len(outside)} of {len(hosts)} addresses are out of "
+                                          f"scope (first: {outside[0]})")
     scanning.check_route(hosts[0])
-    if not (args.yes or input(
+    if not (program or args.yes or input(
             f"Probe {len(hosts)} addresses? Only on networks you own/administer [y/N]: "
     ).strip().lower() in ("y", "yes")):
         say("error", "[-] Cancelled.")
@@ -311,6 +374,9 @@ def cmd_sniff(args):
 def cmd_tls(args):
     host, port = scanning.split_host_port(args.target, 443)
     ip = scanning.resolve_target(host, args.family)
+    program = _load_scope(args)
+    if program:
+        program.require(host, ip)
     scanning.check_route(ip)
     try:
         info = scanning.tls_info(ip, port, timeout=args.timeout, server_name=host)
@@ -327,7 +393,11 @@ def cmd_tls(args):
 
 
 def cmd_headers(args):
-    report = webaudit.audit_url(args.url, timeout=args.timeout, insecure=args.insecure)
+    program = _load_scope(args)
+    if program:
+        program.require_resolved(args.url)
+    report = webaudit.audit_url(args.url, timeout=args.timeout, insecure=args.insecure,
+                                headers=program.headers if program else None)
     if args.format == "json":
         code = _output(_plain(json.dumps(report.to_dict(), indent=2)), args.output)
     else:
@@ -359,6 +429,12 @@ def cmd_subdomains(args):
     result = subdomains.discover(args.domain, sources=tuple(sources), timeout=args.timeout,
                                  resolve_names=args.resolve, dns_server=_check_server(args.server),
                                  limit=args.limit)
+    program = _load_scope(args)
+    if program:                     # CT search is passive; the scope only filters what is kept
+        kept = [s for s in result.subdomains if program.allows(s.name)]
+        if len(kept) < len(result.subdomains):
+            result.notes.append(f"{len(result.subdomains) - len(kept)} name(s) dropped as out of scope")
+        result.subdomains = kept
     if args.format == "json":
         return _output(_plain(json.dumps(result.to_dict(), indent=2)), args.output)
     if args.format == "txt":
@@ -381,8 +457,12 @@ def cmd_report(args):
     if unknown or not checks:
         raise ValueError(f"unknown check(s) {', '.join(unknown) or '(none given)'}; "
                          f"choose from {', '.join(report.ALL_CHECKS)}")
+    program = _load_scope(args)
+    if program:
+        program.require_resolved(args.domain)
     result = report.assess(args.domain, checks=checks, timeout=args.timeout,
-                           dns_server=_check_server(args.server))
+                           dns_server=_check_server(args.server),
+                           headers=program.headers if program else None)
     text = report.to_json(result) if args.format == "json" else report.to_markdown(result)
     code = _output(_plain(text), args.output)
     if args.output:
@@ -391,8 +471,83 @@ def cmd_report(args):
     return code
 
 
+def _read_targets(args):
+    targets = list(args.targets)
+    if args.list:
+        if args.list == "-":
+            import sys
+            targets += sys.stdin.read().splitlines()
+        else:
+            with open(args.list, encoding="utf-8") as file:
+                targets += file.read().splitlines()
+    targets = [t.strip() for t in targets if t.strip() and not t.strip().startswith("#")]
+    if not targets:
+        raise ValueError("no targets: give hosts/URLs or -l FILE")
+    return targets
+
+
+def _parse_headers(values):
+    headers = {}
+    for value in values:
+        name, sep, content = value.partition(":")
+        if not sep or not name.strip():
+            raise ValueError(f"header must look like 'Name: value', got '{value}'")
+        headers[name.strip()] = content.strip()
+    return headers
+
+
+def cmd_probe(args):
+    targets = _read_targets(args)
+    ports = scanning.parse_ports(args.ports)
+    program = _load_scope(args)
+    if not program and not args.yes:
+        external = [t for t in targets if not scanning.is_loopback_name(t)]
+        if external:
+            say("warn", f"[!] No --scope file. {len(external)} target(s) will be contacted "
+                        "(one GET per URL). Only probe hosts you are allowed to test.")
+            try:
+                answer = input("Are all of them in scope / authorised? [y/N]: ").strip().lower()
+            except EOFError:
+                answer = ""
+            if answer not in ("y", "yes"):
+                say("error", "[-] Cancelled.")
+                return 1
+    results, skipped = probe.probe_many(targets, scope=program, ports=tuple(ports), timeout=args.timeout,
+                                        workers=args.workers, rate=_effective_rate(args.rate, program),
+                                        extra_headers=_parse_headers(args.header))
+    if args.format == "json":
+        return _output(_plain(json.dumps({"results": [r.to_dict() for r in results],
+                                          "skipped": [{"url": u, "reason": r} for u, r in skipped]},
+                                         indent=2)), args.output)
+    if args.format == "txt":
+        return _output(_plain("\n".join(r.url for r in results if r.alive)), args.output)
+    return _output(probe.report_lines(results, skipped, show_dead=args.all), args.output)
+
+
+def cmd_scope(args):
+    if args.scope_command == "init":
+        from pathlib import Path
+        path = Path(args.file)
+        if path.exists():
+            raise ValueError(f"{path} already exists; not overwriting it")
+        path.write_text(scope_module.TEMPLATE, encoding="utf-8")
+        return _output([("ok", f"[+] Wrote {path}. Replace the example rules with the programme's scope.")])
+    program = scope_module.load_scope(args.file)
+    lines, all_in = [], True
+    for target in args.targets:
+        allowed, reason = program.check(target)
+        all_in &= allowed
+        lines.append(("ok" if allowed else "error", f"{'IN ' if allowed else 'OUT'}  {target:<40} {reason}"))
+    _output(lines)
+    return 0 if all_in else 1
+
+
 def cmd_disclosure(args):
-    result = disclosure.find_security_txt(args.domain, timeout=args.timeout)
+    program = _load_scope(args)
+    if program:
+        program.require_resolved(args.domain)
+    result = disclosure.find_security_txt(args.domain, timeout=args.timeout,
+                                          headers=program.headers if program else None)
     if args.format == "json":
         return _output(_plain(json.dumps(result.to_dict() if result else None, indent=2)))
     return _output(_status_lines(disclosure.report_lines(args.domain, result)))
@@ -467,7 +622,7 @@ def cmd_passwd(args):
 COMMANDS = {"scan": cmd_scan, "discover": cmd_discover, "sniff": cmd_sniff,
             "analyze": cmd_analyze, "tls": cmd_tls, "headers": cmd_headers,
             "dns": cmd_dns, "mail": cmd_mail, "whois": cmd_whois, "disclosure": cmd_disclosure,
-            "report": cmd_report, "subdomains": cmd_subdomains,
+            "report": cmd_report, "subdomains": cmd_subdomains, "probe": cmd_probe, "scope": cmd_scope,
             "ports": cmd_ports, "hash": cmd_hash, "passwd": cmd_passwd}
 
 

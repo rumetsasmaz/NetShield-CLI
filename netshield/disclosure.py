@@ -89,7 +89,7 @@ def analyze_security_txt(fields, signed, now=None):
     return findings
 
 
-def find_security_txt(domain, timeout=10.0, insecure=False):
+def find_security_txt(domain, timeout=10.0, insecure=False, headers=None):
     """Try the standard locations over HTTPS. Returns SecurityTxt or None if absent.
 
     insecure=True skips certificate checks (only for local test servers).
@@ -105,7 +105,8 @@ def find_security_txt(domain, timeout=10.0, insecure=False):
     reached = False
     for path in LOCATIONS:
         url = f"https://{domain}{path}"
-        request = urllib.request.Request(url, headers={"User-Agent": "NetShield-CLI security.txt check"})
+        request = urllib.request.Request(url, headers={"User-Agent": "NetShield-CLI security.txt check",
+                                                       **(headers or {})})
         try:
             with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
                 reached = True

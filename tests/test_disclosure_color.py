@@ -117,7 +117,7 @@ def test_unreachable_host(closed_udp_port):
 
 
 def test_cli_disclosure_json_none(monkeypatch, capsys):
-    monkeypatch.setattr(ds, "find_security_txt", lambda domain, timeout=10.0: None)
+    monkeypatch.setattr(ds, "find_security_txt", lambda domain, timeout=10.0, headers=None: None)
     assert cli.run(["disclosure", "nothing.test", "--format", "json"]) == 0
     assert json.loads(capsys.readouterr().out) is None
 

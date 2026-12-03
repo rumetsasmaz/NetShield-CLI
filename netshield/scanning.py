@@ -18,6 +18,8 @@ import ssl
 import struct
 import sys
 import tempfile
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -251,6 +253,18 @@ def hostname_or_none(target):
         return None
     except ValueError:
         return target
+
+
+def is_loopback_name(target):
+    """True for localhost / 127.x / ::1 given as a host, host:port or URL."""
+    text = target.strip().lower().split("://")[-1].split("/")[0]
+    host, _ = split_host_port(text, 0) if text else ("", 0)
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host.split("%")[0]).is_loopback
+    except ValueError:
+        return False
 
 
 def is_loopback(ip):
@@ -546,20 +560,43 @@ def probe_udp_port(ip, port, timeout=UDP_TIMEOUT):
         sock.close()
 
 
+# --- rate limiting -----------------------------------------------------------
+class RateLimiter:
+    """At most `rate` actions per second across all threads (None/0 = unlimited)."""
+
+    def __init__(self, rate):
+        self.interval = 1.0 / rate if rate else 0.0
+        self._next = 0.0
+        self._lock = threading.Lock()
+
+    def wait(self):
+        if not self.interval:
+            return
+        with self._lock:
+            now = time.monotonic()
+            start = max(now, self._next)
+            self._next = start + self.interval
+        if start > now:
+            time.sleep(start - now)
+
+
 # --- many ports ------------------------------------------------------------
 def scan_ports(ip, ports, timeout=None, workers=100, grab_banner=True,
-               progress=None, protocol="tcp", server_name=None):
+               progress=None, protocol="tcp", server_name=None, rate=None):
     """Scan ports concurrently. Returns results sorted by port number.
 
     protocol is "tcp" or "udp". server_name is the hostname the target was
     given as (see probe_port). progress, if given, is called as
     progress(done, total) from the calling thread only, so it is safe to print.
     """
+    limiter = RateLimiter(rate)            # e.g. a bug bounty programme's requests-per-second limit
     if protocol == "udp":
         def job(port):
+            limiter.wait()
             return probe_udp_port(ip, port, timeout or UDP_TIMEOUT)
     else:
         def job(port):
+            limiter.wait()
             return probe_port(ip, port, timeout or DEFAULT_TIMEOUT, grab_banner, server_name)
 
     workers = max(1, min(workers, 300))
