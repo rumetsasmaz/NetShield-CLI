@@ -226,6 +226,7 @@ test.py
 # Assessment reports about other organisations: never publish by accident
 *-report.md
 *-report.json
+*-report.html
 reports/
 
 # Bug bounty programme files and recon output: personal, never publish

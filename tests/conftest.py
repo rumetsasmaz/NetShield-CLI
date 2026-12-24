@@ -1,4 +1,5 @@
 """Shared fixtures: local TLS and UDP servers (nothing leaves this machine)."""
+import ipaddress
 import socket
 import ssl
 import threading
@@ -7,6 +8,33 @@ from pathlib import Path
 import pytest
 
 DATA = Path(__file__).parent / "data"
+
+_ALLOWED = [ipaddress.ip_network(n) for n in (
+    "127.0.0.0/8", "::1/128", "fe80::/10",              # this machine
+    "192.0.2.0/24", "2001:db8::/32")]                   # reserved for documentation, nobody's hosts
+
+
+@pytest.fixture(autouse=True)
+def no_outside_network(monkeypatch):
+    """A test that forgets to replace a network call must fail, not talk to the internet."""
+    def guard(name):
+        original = getattr(socket.socket, name)
+
+        def checked(self, *args):
+            address = args[-1]
+            if isinstance(address, tuple) and address[0] != "localhost":
+                try:
+                    ip = ipaddress.ip_address(address[0].split("%")[0])
+                    allowed = any(ip in net for net in _ALLOWED if net.version == ip.version)
+                except ValueError:
+                    allowed = False
+                assert allowed, f"test tried to contact {address[0]}"
+            return original(self, *args)
+
+        monkeypatch.setattr(socket.socket, name, checked)
+
+    for method in ("connect", "connect_ex", "sendto"):
+        guard(method)
 
 
 @pytest.fixture

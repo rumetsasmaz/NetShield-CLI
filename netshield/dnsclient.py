@@ -11,6 +11,7 @@ import struct
 import sys
 from dataclasses import dataclass
 
+from netshield.log import logger
 from netshield.sniffing import _read_name
 
 TYPES = {"A": 1, "NS": 2, "CNAME": 5, "SOA": 6, "MX": 15, "TXT": 16, "AAAA": 28, "CAA": 257}
@@ -280,18 +281,24 @@ def query(name, record_type="A", server=None, timeout=3.0, port=53, servers=None
                 # but allow DNS over TCP, so ask the same server again over TCP.
                 try:
                     answer, truncated = parse_response(_ask_tcp(candidate, payload, timeout, port), ident)
-                    _udp_blocked.add((candidate, port))      # TCP works, UDP does not: remember
+                    if (candidate, port) not in _udp_blocked:
+                        _udp_blocked.add((candidate, port))  # TCP works, UDP does not: remember
+                        logger.info("dns: %s does not answer over UDP, using TCP from now on", candidate)
                 except OSError as tcp_error:
                     raise OSError(f"udp: {udp_error or 'timed out'}; tcp: {tcp_error or 'failed'}") from None
             if truncated:                       # large TXT sets etc. need TCP
                 answer, _ = parse_response(_ask_tcp(candidate, payload, timeout, port), ident)
         except (OSError, DnsError) as error:
             errors.append(f"{candidate}: {error or 'timed out'}")
+            logger.warning("dns: %s", errors[-1])
             continue
         if answer.rcode in ("SERVFAIL", "REFUSED"):
             errors.append(f"{candidate}: {answer.rcode}")
+            logger.warning("dns: %s", errors[-1])
             continue
         answer.server = candidate
+        logger.debug("dns: %s %s via %s: %s, %d record(s)", name, record_type, candidate, answer.rcode,
+                     len(answer.records))
         return answer
     raise DnsError("no DNS server answered (" + ("; ".join(errors) or "no DNS server configured") + ")")
 

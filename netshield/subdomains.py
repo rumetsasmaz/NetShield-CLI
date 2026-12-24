@@ -24,6 +24,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
 from netshield import dnsclient
+from netshield.log import logger
 
 CRTSH_URL = "https://crt.sh/?q={query}&output=json"
 CERTSPOTTER_URL = ("https://api.certspotter.com/v1/issuances?domain={domain}"
@@ -206,6 +207,7 @@ def discover(domain, sources=tuple(SOURCES), timeout=45.0, resolve_names=False,
             except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as error:
                 reason = getattr(error, "reason", error)    # HTTPException: e.g. download cut off
                 result.errors[source] = f"{type(error).__name__}: {reason}"
+                logger.warning("subdomains: %s failed: %s", source, result.errors[source])
     if not collected:
         raise DiscoveryError("no CT source answered: " + "; ".join(f"{s}: {m}" for s, m in result.errors.items()))
 

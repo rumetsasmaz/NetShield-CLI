@@ -1,5 +1,6 @@
 import socket
 import struct
+import sys
 
 import pytest
 
@@ -118,7 +119,12 @@ def test_failing_servers_are_skipped_in_order(monkeypatch):
         answers = [rr(1, socket.inet_aton("10.9.9.9"))] if kind == "ok" else []
         return reply(payload, answers, rcode=rcode)
 
+    def no_tcp(server, payload, timeout, port=53):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(dc, "_udp_blocked", set())
     monkeypatch.setattr(dc, "_ask_udp", fake_udp)
+    monkeypatch.setattr(dc, "_ask_tcp", no_tcp)          # the fallback used to reach the real network
     answer = dc.query("x.test", "A", servers=list(behaviour))
     assert answer.values("A") == ["10.9.9.9"] and answer.server == "10.0.0.4"
     assert asked == ["10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"]
@@ -404,8 +410,8 @@ def test_error_lists_every_server_tried(monkeypatch):
     assert "10.0.0.1: udp: timed out; tcp: timed out" in message and "10.0.0.2:" in message
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="reads the Windows registry")
 def test_windows_active_servers_come_first(monkeypatch):
-    monkeypatch.setattr(dc.sys, "platform", "win32")
     monkeypatch.setattr(dc, "_windows_active_dns_servers", lambda: ["10.26.9.161"])
     servers = dc.system_dns_servers()
     assert servers[0] == "10.26.9.161" and servers.count("10.26.9.161") == 1
