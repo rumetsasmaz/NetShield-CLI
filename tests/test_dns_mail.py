@@ -118,7 +118,12 @@ def test_failing_servers_are_skipped_in_order(monkeypatch):
         answers = [rr(1, socket.inet_aton("10.9.9.9"))] if kind == "ok" else []
         return reply(payload, answers, rcode=rcode)
 
+    def no_tcp(server, payload, timeout, port=53):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(dc, "_udp_blocked", set())
     monkeypatch.setattr(dc, "_ask_udp", fake_udp)
+    monkeypatch.setattr(dc, "_ask_tcp", no_tcp)          # the fallback used to reach the real network
     answer = dc.query("x.test", "A", servers=list(behaviour))
     assert answer.values("A") == ["10.9.9.9"] and answer.server == "10.0.0.4"
     assert asked == ["10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"]

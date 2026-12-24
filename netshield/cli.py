@@ -10,10 +10,12 @@ import csv
 import io
 import json
 import socket
+import sys
+import time
 from datetime import datetime
 
-from netshield import (disclosure, mailsec, probe, report, scanning, sniffing, subdomains, theme,
-                       webaudit, whois)
+from netshield import (breach, disclosure, htmlreport, integrity, log, logsummary, mailsec, probe, report,
+                       scanning, sniffing, subdomains, theme, webaudit, whois)
 from netshield import scope as scope_module
 from netshield.modules.analyzer import format_stream_list
 from netshield.modules.dnstools import DEFAULT_TYPES, lookup_lines
@@ -33,6 +35,8 @@ def build_parser():
     parser.add_argument("--theme", choices=theme.available_themes(), help="colour theme")
     parser.add_argument("--color", choices=("auto", "always", "never"), default="auto",
                         help="coloured output (auto: only on a terminal and if NO_COLOR is unset)")
+    parser.add_argument("-v", "--verbose", action="store_true", help="show diagnostics on standard error")
+    parser.add_argument("--log-file", metavar="FILE", help="append diagnostics to this file")
     sub = parser.add_subparsers(dest="command", required=True)
 
     scan = sub.add_parser("scan", help="TCP (default) or UDP port & service scan")
@@ -138,7 +142,8 @@ def build_parser():
     rep.add_argument("--checks", default=",".join(report.CHECKS),
                      help=f"comma-separated, from {','.join(report.ALL_CHECKS)} "
                           f"(default {','.join(report.CHECKS)}; subdomains asks crt.sh/CertSpotter)")
-    rep.add_argument("--format", choices=("md", "json"), default="md")
+    rep.add_argument("--format", choices=("md", "html", "json"),
+                     help="default: from the -o file name (.html, .json), otherwise md")
     rep.add_argument("-o", "--output", help="write the report to this file")
     rep.add_argument("-t", "--timeout", type=float, default=10.0)
     _add_server_option(rep)
@@ -178,6 +183,31 @@ def build_parser():
     group = passwd.add_mutually_exclusive_group(required=True)
     group.add_argument("--check", metavar="PASSWORD")
     group.add_argument("--generate", nargs="?", const=16, type=int, metavar="LENGTH")
+    group.add_argument("--breached", action="store_true",
+                       help="ask for a password (hidden) and look it up in known breaches; it is not sent")
+
+    integ = sub.add_parser("integrity", help="record a folder's files and find out what changed later")
+    integ_sub = integ.add_subparsers(dest="integrity_command", required=True)
+    integ_init = integ_sub.add_parser("init", help="record the current state as the baseline")
+    integ_init.add_argument("--exclude", action="append", default=[], metavar="PATTERN",
+                            help="skip names or paths, e.g. 'cache' or '*.log' (repeatable)")
+    integ_init.add_argument("--update", action="store_true", help="replace an existing baseline")
+    integ_check = integ_sub.add_parser("check", help="compare with the baseline (exit code 1 if anything changed)")
+    integ_check.add_argument("--fingerprint", metavar="VALUE",
+                             help="refuse the baseline unless it has this fingerprint (printed by init)")
+    integ_check.add_argument("--format", choices=("table", "json"), default="table")
+    integ_check.add_argument("-o", "--output", help="write the result to this file")
+    for parser_ in (integ_init, integ_check):
+        parser_.add_argument("folder")
+        parser_.add_argument("-b", "--baseline", default="baseline.json", help="baseline file (default baseline.json)")
+
+    logs = sub.add_parser("logs", help="summarise web access logs and SSH logs")
+    logs.add_argument("files", nargs="+", help="log files, .gz too ('-' = standard input)")
+    logs.add_argument("--top", type=int, default=10, help="rows per list (default 10)")
+    logs.add_argument("--threshold", type=int, default=5,
+                      help="failed logins from one address that count as many (default 5)")
+    logs.add_argument("--format", choices=("table", "json"), default="table")
+    logs.add_argument("-o", "--output", help="write the summary to this file")
     return parser
 
 
@@ -463,8 +493,10 @@ def cmd_report(args):
     result = report.assess(args.domain, checks=checks, timeout=args.timeout,
                            dns_server=_check_server(args.server),
                            headers=program.headers if program else None)
-    text = report.to_json(result) if args.format == "json" else report.to_markdown(result)
-    code = _output(_plain(text), args.output)
+    chosen = args.format or {"html": "html", "htm": "html", "json": "json"}.get(
+        (args.output or "").lower().rsplit(".", 1)[-1], "md")
+    render = {"md": report.to_markdown, "html": htmlreport.to_html, "json": report.to_json}[chosen]
+    code = _output(_plain(render(result)), args.output)
     if args.output:
         counts = result.counts()
         say("info", "    " + ", ".join(f"{counts[s]} {s}" for s in report.SEVERITIES))
@@ -611,7 +643,52 @@ def cmd_hash(args):
                     for algorithm in ALGORITHMS])
 
 
+def _read_secret(prompt):
+    """Read without echo on a terminal; from a pipe, take the first line."""
+    if sys.stdin.isatty():
+        import getpass
+        return getpass.getpass(prompt)
+    return sys.stdin.readline().rstrip("\r\n")
+
+
+def cmd_integrity(args):
+    if args.integrity_command == "init":
+        snap = integrity.snapshot(args.folder, excludes=args.exclude, skip=[args.baseline])
+        integrity.save_baseline(snap, args.baseline, overwrite=args.update)
+        lines = [("ok", f"[+] Recorded {len(snap.files)} files in {args.baseline}"),
+                 ("info", f"    fingerprint: {integrity.fingerprint(snap)}"),
+                 ("plain", "    Keep the baseline (or at least the fingerprint) somewhere the files' "
+                           "server cannot change.")]
+        lines += [("warn", f"[!] could not read {path}: {why}") for path, why in snap.unreadable.items()]
+        return _output(lines)
+    baseline = integrity.load_baseline(args.baseline)
+    if args.fingerprint and integrity.fingerprint(baseline) != args.fingerprint.strip().lower():
+        raise integrity.IntegrityError(f"{args.baseline} does not have the expected fingerprint: "
+                                       "the baseline itself was changed")
+    current = integrity.snapshot(args.folder, excludes=baseline.excludes, skip=[args.baseline])
+    changes = integrity.compare(baseline, current)
+    if args.format == "json":
+        code = _output(_plain(json.dumps({"baseline_created": baseline.created, **changes.to_dict()}, indent=2)),
+                       args.output)
+    else:
+        code = _output(integrity.report_lines(baseline, changes), args.output)
+    return code or (0 if changes.clean else 1)
+
+
+def cmd_logs(args):
+    if args.top < 1 or args.threshold < 1:
+        raise ValueError("--top and --threshold must be at least 1")
+    summary = logsummary.summarize_files(args.files, args.threshold)
+    if args.format == "json":
+        return _output(_plain(json.dumps(summary.to_dict(args.top), indent=2)), args.output)
+    return _output(logsummary.report_lines(summary, args.top, args.threshold), args.output)
+
+
 def cmd_passwd(args):
+    if args.breached:
+        count = breach.breach_count(_read_secret("Password (hidden): "))
+        _output([breach.verdict(count)])
+        return 1 if count else 0
     if args.check is not None:
         score, hints = score_password(args.check)
         role = "ok" if score == 5 else "warn" if score >= 3 else "error"
@@ -623,7 +700,8 @@ COMMANDS = {"scan": cmd_scan, "discover": cmd_discover, "sniff": cmd_sniff,
             "analyze": cmd_analyze, "tls": cmd_tls, "headers": cmd_headers,
             "dns": cmd_dns, "mail": cmd_mail, "whois": cmd_whois, "disclosure": cmd_disclosure,
             "report": cmd_report, "subdomains": cmd_subdomains, "probe": cmd_probe, "scope": cmd_scope,
-            "ports": cmd_ports, "hash": cmd_hash, "passwd": cmd_passwd}
+            "ports": cmd_ports, "hash": cmd_hash, "passwd": cmd_passwd,
+            "integrity": cmd_integrity, "logs": cmd_logs}
 
 
 def run(argv=None):
@@ -631,11 +709,19 @@ def run(argv=None):
     if args.theme:
         theme.set_theme(args.theme)
     theme.set_colour(args.color)
+    started, code = time.monotonic(), 1
     try:
-        return COMMANDS[args.command](args)
-    except (ValueError, FileNotFoundError, sniffing.SniffError) as error:
+        log.configure(args.verbose, args.log_file)
+        log.logger.info("%s started", args.command)         # the name only: arguments may hold secrets
+        code = COMMANDS[args.command](args)
+    except (ValueError, OSError, sniffing.SniffError) as error:
+        log.logger.error("%s failed: %s", args.command, error)
         say("error", f"[-] {error}")
-        return 1
     except KeyboardInterrupt:
+        log.logger.warning("%s interrupted", args.command)
         say("warn", "\n[!] Interrupted.")
-        return 1
+    except Exception:
+        log.logger.exception("%s crashed", args.command)     # keep the traceback for a bug report
+        raise
+    log.logger.info("%s finished: exit code %d after %.1fs", args.command, code, time.monotonic() - started)
+    return code

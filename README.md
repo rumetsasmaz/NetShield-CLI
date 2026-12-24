@@ -23,6 +23,9 @@ A modular, Python-based cybersecurity command-line toolkit for learning, experim
 | **WHOIS / RDAP** | Registrar, creation/expiry dates, name servers, transfer lock, DNSSEC and registrar abuse contact. RDAP (JSON, via IANA bootstrap) first; classic WHOIS on port 43 for TLDs without RDAP (e.g. `.tr` via TRABIS). Subdomains are walked up to the registered name. |
 | **Disclosure Contact** | Finds and validates `security.txt` (RFC 9116): where and how an organisation wants vulnerabilities reported. Without one, explains the responsible-disclosure route. |
 | **Assessment Report** | Runs the passive checks (security.txt, headers, TLS, email, RDAP) and writes a Markdown/JSON report: where to report, severity summary, and per finding the evidence, impact, how to verify and the fix. No port scanning, so it only does what a normal visitor does. |
+| **File Integrity Monitor** | Records a SHA-256 for every file in a folder (e.g. your website after a deployment) and later lists what was added, removed or modified, even if size and date were kept. Files that cannot be read are never counted as unchanged. A fingerprint protects the baseline itself. |
+| **Server Log Summary** | Web access logs (Apache, nginx, LiteSpeed) and OpenSSH logs, `.gz` too: busiest addresses with peak rate, error rates, 404s, pages with server errors, failed logins, and logins that followed many failures. Runs entirely on your machine. |
+| **Breached Password Check** | Looks a password up in known breaches (Have I Been Pwned). Only the first 5 characters of its SHA-1 are sent, never the password. |
 | **Capture Analyzer** | Reads `.pcap` and **`.pcapng`** files (Wireshark's default; Ethernet/VLAN, raw IP, Linux SLL/SLL2, loopback) with no special privileges: filter, statistics, **IPv4 and IPv6**, TCP stream list and **Follow TCP Stream** (reordering, retransmission removal, gap detection). |
 | **Port Database** | Look up a port number or service name, with risk notes. |
 | **Password Checker / Generator** | Strength scoring with hints; `secrets`-based generator. |
@@ -59,6 +62,7 @@ python main.py probe -l hosts.txt --scope program.scope   # live web hosts, titl
 python main.py scan ::1 -p 22,80                       # IPv6 (or: scan example.com -6)
 python main.py disclosure github.com                    # where to report vulnerabilities
 python main.py report example.com -o example.com-report.md   # passive assessment, Markdown
+python main.py report example.com -o example.com-report.html # same report as a printable web page
 python main.py report example.com --checks disclosure,headers,tls,mail,whois,subdomains
 python main.py --color never scan 127.0.0.1             # colour: auto (default) | always | never
 python main.py headers https://my.site --fail-under 70  # exit 1 below 70 (for CI)
@@ -73,16 +77,27 @@ python main.py analyze cap.pcapng --streams --dedupe    # pktmon / pcapng, dupli
 python main.py ports ssh | hash "text" | passwd --generate 20
 ```
 
+Defensive tools for your own files and servers:
+
+```bash
+python main.py integrity init ./site -b site-baseline.json    # record the current state
+python main.py integrity check ./site -b site-baseline.json   # what changed? exit code 1 if anything did
+python main.py logs access.log access.log.1.gz auth.log
+python main.py passwd --breached                              # asks for the password, hidden
+```
+
+Diagnostics: `python main.py --verbose <command>` (on standard error) or `--log-file netshield.log`. Only command names are logged, never argument values.
+
 Exit codes: `0` success, `1` error or refused, `2` bad usage.
 
 ## 🧪 Tests
 
 ```bash
 pip install -r requirements-dev.txt
-python -m pytest
+python -m pytest -n auto      # in parallel; plain `python -m pytest` works too
 ```
 
-Tests use hand-built packets and local listeners only; nothing touches the internet.
+Tests use hand-built packets and local listeners only. A guard in `tests/conftest.py` fails any test that tries to reach another host.
 
 ## 🧱 Architecture
 
@@ -109,6 +124,8 @@ Adding a tool = write a `BaseModule` subclass in `netshield/modules/` and list i
 * IPv6 is decoded from pcap files and on Linux live capture. **Live IPv6 capture on Windows is not supported.** On Windows the sniffer sees IPv4 only, on one interface, and needs an elevated terminal.
 * Scope rules are per host: a rule that limits a path (`https://acme.com/app/*`) is rejected rather than silently widened to the whole host. A name is resolved again when it is contacted; DNS that changes between the check and the request (round-robin) is not re-checked.
 * The scope file is only as good as what you copy into it: re-read the programme page, which may forbid things a scope file cannot express (e.g. no automated tools, test accounts only). `headers` and `report` follow redirects after the scope check of the first host; `probe` never follows redirects.
+* The integrity monitor compares two moments, it does not watch continuously, and it cannot tell a good change from a bad one. Keep the baseline where whoever can change the files cannot change it, or note its fingerprint and pass `--fingerprint`.
+* The log summary counts failed web logins only when the server answers a login POST with 401, 403 or 429; many applications answer 200 and stay invisible here.
 * Subdomain discovery sends the searched domain to crt.sh and SSLMate CertSpotter. CT logs only show names that ever had a public certificate; internal names and names under a wildcard certificate stay hidden. crt.sh is often slow (30-60 s). "Dangling CNAME" is a lead, not proof: verify by hand and never claim the resource yourself.
 * IPv6 scanning was tested on the loopback (`::1`) and on the machine's own link-local address, not against a global IPv6 host (the development machine has no IPv6 internet connectivity). Link-local targets need their interface: `scan fe80::1%15`, `discover fe80::/120%15` (the number after `%` is the interface index).
 * DMARC is inherited from parent domains (walking up to two labels, without a public-suffix list). WHOIS text formats differ per registry, so the WHOIS fallback is best-effort; RDAP results are structured.
@@ -131,8 +148,9 @@ Adding a tool = write a `BaseModule` subclass in `netshield/modules/` and list i
 - [x] DNS lookup, email security (SPF/DMARC/DKIM), WHOIS/RDAP, security.txt finder, `.pcapng` reading, coloured CLI output
 - [x] Passive subdomain discovery (CT logs), IPv6 scanning and discovery
 - [x] Bug bounty recon: scope files enforced by every target command, HTTP probe with technology fingerprinting
+- [x] File integrity monitor, server log summary, breached password check, HTML report, diagnostics log
 - [ ] Live IPv6 capture on Windows (needs Npcap), HTTP request/response view
-- [ ] Logging, recursive SPF lookup counting, public-suffix list for DMARC organisational domains
+- [ ] Recursive SPF lookup counting, public-suffix list for DMARC organisational domains
 
 ## 🎯 Bug bounty workflow
 

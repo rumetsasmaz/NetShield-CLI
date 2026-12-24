@@ -62,11 +62,22 @@ def _parse_expires(value):
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
+def is_placeholder(contact):
+    """True if the contact uses a name reserved for examples (RFC 2606): it reaches nobody."""
+    host = contact.lower().split("?")[0].split("://")[-1].split("@")[-1].split("/")[0].split(":")[0].rstrip(".")
+    return host.endswith((".example", ".invalid", ".localhost")) or \
+        any(host == name or host.endswith("." + name) for name in ("example.com", "example.net", "example.org"))
+
+
 def analyze_security_txt(fields, signed, now=None):
     now = now or datetime.now(timezone.utc)
     findings = []
     contacts = fields.get("contact", [])
-    if contacts:
+    placeholders = [c for c in contacts if is_placeholder(c)]
+    if placeholders:
+        findings.append(Finding("Contact", FAIL if len(placeholders) == len(contacts) else WARN,
+                                f"placeholder address that reaches nobody: {', '.join(placeholders)}"))
+    elif contacts:
         findings.append(Finding("Contact", PASS, ", ".join(contacts)))
     else:
         findings.append(Finding("Contact", FAIL, "no Contact field (required by RFC 9116)"))

@@ -1,6 +1,7 @@
 """Module registry. To add a tool: write a BaseModule subclass and list it here."""
 
 from netshield.modules.analyzer import PcapAnalyzerModule
+from netshield.modules.defence import BreachModule, IntegrityModule, LogSummaryModule
 from netshield.modules.dnstools import (DisclosureModule, DnsLookupModule, MailSecurityModule,
                                         ProbeModule, SubdomainModule, WhoisModule)
 from netshield.modules.hashing import HashCrackerModule, HashModule
@@ -26,9 +27,12 @@ ALL_MODULES = [
     ReportModule(),
     PacketSnifferModule(),
     PcapAnalyzerModule(),
+    IntegrityModule(),
+    LogSummaryModule(),
     PortDatabaseModule(),
     PasswordCheckerModule(),
     PasswordGeneratorModule(),
+    BreachModule(),
     HashModule(),
     HashCrackerModule(),
     ThemeModule(),

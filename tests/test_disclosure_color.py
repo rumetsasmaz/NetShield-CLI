@@ -146,3 +146,12 @@ def test_set_colour_auto_respects_terminal_and_no_color(monkeypatch):
     assert theme.set_colour("auto") is False
     assert theme.set_colour("never") is False
     assert theme.paint("error", "x") == "x"
+
+
+@pytest.mark.parametrize("contacts, status", [
+    (["mailto:security@shop.example"], FAIL), (["https://example.com/report"], FAIL),
+    (["mailto:a@shop.example", "https://hackerone.com/shop"], WARN),
+    (["https://hackerone.com/shop"], PASS), (["mailto:a@notexample.com"], PASS)])
+def test_placeholder_contacts_are_not_accepted(contacts, status):
+    findings = ds.analyze_security_txt({"contact": contacts}, False)
+    assert next(f for f in findings if f.name == "Contact").status == status

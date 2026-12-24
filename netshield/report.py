@@ -62,7 +62,7 @@ _IMPACT = {
 _FIX = {
     "Expiry": "Renew the domain registration and enable auto-renew with the registrar.",
     "Expires": "Update the Expires field of security.txt (at most one year ahead) and check the contacts.",
-    "Contact": "Add at least one Contact field (mailto: or https:) to security.txt.",
+    "Contact": "Give at least one working Contact (mailto: or https:) in security.txt.",
     "Information disclosure": "Remove version numbers from Server and X-Powered-By style headers.",
 }
 
