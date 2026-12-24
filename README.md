@@ -1,5 +1,7 @@
 # 🛡️ NetShield-CLI
 
+[![tests](https://github.com/rumetsasmaz/NetShield-CLI/actions/workflows/tests.yml/badge.svg)](https://github.com/rumetsasmaz/NetShield-CLI/actions/workflows/tests.yml)
+
 A modular, Python-based cybersecurity command-line toolkit for learning, experimentation and basic security analysis. Standard library plus `colorama` only.
 
 > ⚠️ **Educational project.** Use it only on systems, networks, accounts and data you own or have explicit written permission to test.
@@ -33,6 +35,8 @@ A modular, Python-based cybersecurity command-line toolkit for learning, experim
 | **Themes** | `default`, `matrix`, `hacker`, `ocean`, `mono` (saved in `~/.netshield/config.json`). |
 
 ## 📦 Install & run
+
+Needs Python 3.10 or newer. Every pull request is tested on Windows and Linux.
 
 ```bash
 git clone https://github.com/rumetsasmaz/NetShield-CLI.git
@@ -134,7 +138,7 @@ Adding a tool = write a `BaseModule` subclass in `netshield/modules/` and list i
 * pcapng support was tested with files built from the specification and with a real Windows `pktmon` capture (`pktmon etl2pcap`), not yet with a file written by Wireshark itself. pktmon logs every packet at several components (14 copies in our test): use `analyze --dedupe`, or capture with `pktmon start --capture --comp nics`. On Wi-Fi, pktmon stores raw 802.11 frames while labelling the file as Ethernet; NetShield detects and decodes these (Wireshark would show them as malformed Ethernet).
 * The header audit checks one page's response headers. It cannot know intent: a cookie that is deliberately readable by JavaScript (e.g. analytics) is still flagged for missing `HttpOnly`.
 * Follow Stream shows captured data only (no TLS decryption); loss at the end of a stream cannot be detected.
-* Linux live capture (`AF_PACKET`) is implemented but **untested**: the project has only been run on Windows.
+* On Linux the sniffer listens on all interfaces (`-i` only applies to Windows). Live capture there was tested in a container on loopback traffic.
 * `tests/data/*.key` are throwaway private keys for local TLS test servers; they protect nothing.
 * Service detection concepts (port states, passive banner wait before probing) follow nmap's public documentation; the code and signatures are original.
 

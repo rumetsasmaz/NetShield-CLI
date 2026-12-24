@@ -237,7 +237,11 @@ def test_resolve_adds_zone_for_link_local_hostname(monkeypatch):
 
 
 def link_local_with_zone():
-    for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET6):
+    try:
+        infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET6)
+    except socket.gaierror:              # e.g. containers and CI machines without IPv6
+        return None
+    for info in infos:
         address, scope = info[4][0], info[4][3]
         if address.lower().startswith("fe80") and scope:
             return f"{address.split('%')[0]}%{scope}"

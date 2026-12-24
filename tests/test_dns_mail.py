@@ -1,5 +1,6 @@
 import socket
 import struct
+import sys
 
 import pytest
 
@@ -409,8 +410,8 @@ def test_error_lists_every_server_tried(monkeypatch):
     assert "10.0.0.1: udp: timed out; tcp: timed out" in message and "10.0.0.2:" in message
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="reads the Windows registry")
 def test_windows_active_servers_come_first(monkeypatch):
-    monkeypatch.setattr(dc.sys, "platform", "win32")
     monkeypatch.setattr(dc, "_windows_active_dns_servers", lambda: ["10.26.9.161"])
     servers = dc.system_dns_servers()
     assert servers[0] == "10.26.9.161" and servers.count("10.26.9.161") == 1
